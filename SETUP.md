@@ -1049,7 +1049,8 @@ privilege:
 | `velociraptor` | `investigator,api` | 15: clients, client info, flow history, artifact search/info, collect, flow status/results/uploads, labels, cancel, hunts, memory acquisition (Windows) |
 | `velociraptor_admin` (optional) | `administrator,api` | 4: evidence download (SHA-256 calculated; size comparison reported), quarantine, unquarantine, server VQL |
 
-Only the incident responder gets every admin tool. The forensicator and endpoint analyst get download only.
+Only the incident responder gets every admin tool. The forensicator, endpoint analyst and vuln_assessor get
+download only.
 
 **On the Velociraptor server, the scripted way:** copy `scripts/velociraptor_setup.sh` to the server and run
 it as root:
@@ -1583,8 +1584,8 @@ scope:
   An unresolved ID is denied unless the ID itself matches the allowed scope.
 - **Posture:** set by `posture:` in your policy file (the shipped value is `respond`), or per run with
   `--posture observe|respond`. In OBSERVE, response actions (quarantine, server VQL) are denied outright, while
-  investigation actions marked `observe: ask` (endpoint collection, evidence download) can still be requested
-  and approved. In RESPOND, every approve-tier action asks the analyst. Either way, nothing approve-tier runs
+  actions marked `observe: ask` (in the shipped file: endpoint collection, hunts, memory, evidence download,
+  labels, vulnerability scans, onboarding trials and final reports) can still be requested and approved. In RESPOND, every approve-tier action asks the analyst. Either way, nothing approve-tier runs
   without a human yes. For direct `run`/`chat`, set `posture: observe` in `policy.local.yaml` if desired.
   `scripts/start.sh` also has its own saved/default posture (initially OBSERVE), which overrides the policy value.
 

@@ -187,7 +187,7 @@ provider-side fallbacks. Switch with the picker, `--model`,
 | provider | covers | notes |
 |---|---|---|
 | `openai_compat` | vLLM, Ollama, llama.cpp, LM Studio, TGI, LiteLLM, enterprise AI gateways, OpenAI-compatible cloud APIs | `ca_bundle` + `client_cert`/`client_key` for private PKI / mTLS; `api_key_header` for non-Bearer keys |
-| `anthropic` | Claude via the official SDK | adaptive thinking, refusal fallbacks enabled |
+| `anthropic` | Claude via the official SDK | adaptive thinking; server-side fallbacks on the models that offer them (the shipped Opus and Sonnet) |
 
 - `tool_mode: native` uses function calling. For vLLM, start the server with
   `--enable-auto-tool-choice --tool-call-parser hermes` (or the parser for your model).
@@ -338,7 +338,7 @@ and a Velociraptor `investigator,api` client.
 - **Least privilege.** Two connector entries use two API keys. `velociraptor` uses an
   `investigator,api` key and exposes 15 tools. `velociraptor_admin` uses an `administrator,api` key and
   exposes only download, quarantine, unquarantine and server VQL. Only the incident responder gets all
-  admin tools; the forensicator and endpoint analyst get download only. With a single admin key, point
+  admin tools; the forensicator, endpoint analyst and vuln_assessor get download only. With a single admin key, point
   both entries at it.
 - **New API users.** A running server only sees API users created with `config api_client` after a
   restart. Without one, the connector reports `User not found`.
@@ -437,7 +437,7 @@ ambiguous.
   detection opportunity on the connected sensors (telemetry gaps are listed), success criteria and cleanup. The
   plan also has scope, coordination and stop conditions, and an ATT&CK Navigator layer.
 - **After your operators run it**, the threat_hunter checks what was detected and the planner saves
-  `emulation_results_<adversary>.md` (detected / partially / missed per step). Missed steps go to the
+  `emulation_results_<adversary>.md` (detected / partially detected / missed / not run per step). Missed steps go to the
   detection_engineer, and the planner remembers them for the next plan.
 
 ## Detection engineering: back-test and coverage
@@ -474,7 +474,7 @@ else.
 - **Citations you can follow.** In the dashboard every citation opens the cited case data.
 - **Word.** The dashboard's **Word (.docx)** button, or `mordecai export-docx <report.md>`, writes the report as a
   Word document (standard library, no extra package). The Sources section goes with it; the internal Verification
-  section does not. A draft says at the top that it is not yet approved. Exports are audited.
+  section does not. A draft says at the top that it is not yet approved. Exports from the dashboard are audited.
 
 ## Code for an investigation (written, reviewed, never run)
 
@@ -735,7 +735,7 @@ mordecai/
   config.py cli.py  configuration loading; the mordecai command
   web/              dashboard (Starlette app + self-contained single-page UI, sign-in page, logo)
   experts/ prompts/ playbooks/ builtin_skills/
-config/             harness.yaml, models.yaml, policy.yaml, rules.yaml, env.example (your copies: .env, *.local.yaml, secrets/)
+config/             harness.yaml, models.yaml, policy.yaml, rules.yaml, local-tools.yaml, env.example (your copies: .env, *.local.yaml, secrets/)
 scripts/            install.sh, start.sh, stop.sh, velociraptor_setup.sh (runs on the Velociraptor server)
 tests/              end-to-end (real MCP subprocess, scripted model) + unit tests
 ```

@@ -29,8 +29,8 @@ HELP = """
   <text>                       talk to Mordecai (the orchestrator; it assigns expert subagents)
   /playbook <name> <details>   run a playbook: triage | hunt | hunt_plan | incident_response | compromise_assessment
                                | forensics | vulnerability_assessment (every action needs your approval)
-                               | emulation_plan | report | code
-  /experts                     list expert agents and their models
+                               | emulation_plan | report | code | onboard_tool
+  /experts                    list expert agents and their models
   /subagents                   subagents in this conversation (id, expert, status, last bottom line)
   /conversations               this case's saved conversations
   /new                         start a new conversation (the current one stays saved)
@@ -255,7 +255,7 @@ def _print_conversation(h, tail: int = 12) -> None:
         elif e["kind"] == "subagent_report":
             print(f"{C['dim']}    << {d['id']} {d['expert']} [{d['status']}] {str(d.get('summary', ''))[:160]}{C['x']}")
         else:
-            print(f"{C['dim']}  lead: {d['text'][:300]}{C['x']}")
+            print(f"{C['dim']}  Mordecai: {d['text'][:300]}{C['x']}")
     op = h.interrupted_operation()
     if op:
         what = (f"{C['y']}  interrupted operation: {op['label'] or op['kind']} (a crash or Ctrl+C cut it off)"
@@ -424,7 +424,7 @@ def cmd_history(args) -> None:
             if e["kind"] == "analyst_message":
                 print(f"\n{C['b']}analyst>{C['x']} {d.get('text') or ('playbook ' + d.get('playbook', ''))}")
             elif e["kind"] == "text" and d.get("agent") == "lead" and d.get("final"):
-                print(f"\n{C['b']}lead:{C['x']} {d['text']}")
+                print(f"\n{C['b']}Mordecai:{C['x']} {d['text']}")
             elif e["kind"] in ("subagent_spawn", "subagent_message"):
                 print(f"{C['c']}  >> {d['id']} {d['expert']}: {(d.get('task') or d.get('message', ''))[:200]}{C['x']}")
             elif e["kind"] == "subagent_report":
@@ -724,7 +724,8 @@ def main(argv: list[str] | None = None) -> None:
 
     def common(sp):
         sp.add_argument("--case", required=True, help="case id, e.g. IR-2026-0042")
-        sp.add_argument("--model", help="model profile name from harness.yaml")
+        sp.add_argument("--model", help="Mordecai's model profile from config/models.yaml (default: MORDECAI_MODEL, "
+                                        "else default_model there)")
         sp.add_argument("--posture", choices=["observe", "respond"], help="override policy posture")
         g = sp.add_mutually_exclusive_group()
         g.add_argument("--conversation", help="resume this saved conversation (default: the case's most recent)")
@@ -770,7 +771,8 @@ def main(argv: list[str] | None = None) -> None:
     st = sub.add_parser("start", help="start the dashboard in the background and print this start's access token "
                                       "(scripts/start.sh)")
     st.add_argument("--case", help="case id (default: dashboard.serve.case, else the most recently used case)")
-    st.add_argument("--model", help="model profile (default: default_model in models.yaml / MORDECAI_MODEL)")
+    st.add_argument("--model", help="Mordecai's model profile (default: the dashboard picker's last choice, else "
+                                    "dashboard.serve.model, else MORDECAI_MODEL, else default_model in models.yaml)")
     st.add_argument("--posture", choices=["observe", "respond"], help="default: dashboard.serve.posture (observe)")
     st.add_argument("--host", help="where to listen: 0.0.0.0 = every interface, other devices can connect (HTTPS); "
                                    "127.0.0.1 = this host only (default: dashboard.serve.host, else 0.0.0.0)")

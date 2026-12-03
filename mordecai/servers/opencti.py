@@ -2,7 +2,7 @@
 
 GraphQL shapes follow the official pycti client (OpenCTI 6.x).
 Env: OPENCTI_URL (https://opencti.example), OPENCTI_TOKEN (API token of a read-only user),
-     OPENCTI_VERIFY (true|false|/path/ca.pem)
+     OPENCTI_VERIFY (true|false|/path/ca.pem), OPENCTI_TIMEOUT (seconds per request, 120)
 """
 
 from __future__ import annotations

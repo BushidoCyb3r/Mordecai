@@ -14,6 +14,8 @@ Env:
                           all; not recommended)
   ARCHER_TIMEOUT          seconds per request, default 60
   ARCHER_MAX_RESULTS      the most rows one call returns, default 200
+  ARCHER_MAX_CHARS        the most characters one answer returns, default 11000 (keep it under the harness's
+                          max_tool_result_chars); whole rows are dropped to fit
 
 Safety:
   - GET only, to a fixed list of read routes. The one POST is the login. Anything else is refused before it leaves

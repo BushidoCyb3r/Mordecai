@@ -1962,7 +1962,7 @@ const PAGES = {
   async policy(root) {
     const rows = await api("/api/tools");
     const respond = S.st.posture === "respond";
-    root.append(pageHead("Action policy", `Posture ${respond ? "RESPOND" : "OBSERVE"}. Every tool call is classified before it runs: auto runs, notify runs and is flagged, approve waits for an analyst, deny never runs. Rules live in config/policy.yaml.`));
+    root.append(pageHead("Action policy", `Posture ${respond ? "RESPOND" : "OBSERVE"}. Every tool call is classified before it runs: auto runs, notify runs and is flagged, approve waits for an analyst, deny never runs. Rules live in your policy file: config/policy.local.yaml after install (MORDECAI_POLICY in config/.env names it).`));
     const filter = el("input", { type: "search", placeholder: "Filter tools", value: S.policyFilter, "aria-label": "Filter tools" });
     const tb = el("tbody");
     const draw = () => {
@@ -2014,7 +2014,7 @@ const PAGES = {
   async settings(root) {
     try { applyState(await api("/api/state")); } catch (e) { /* render what we have */ } // picks up edits to models.yaml
     const st = S.st;
-    root.append(pageHead("Settings", "Models live in config/models.yaml; other server settings in config/harness.yaml and config/policy.yaml."));
+    root.append(pageHead("Settings", "Models live in config/models.yaml and models.local.yaml; other server settings in config/harness.yaml and your policy file (config/policy.local.yaml after install)."));
     root.append(el("div", { class: "card form-grid" },
       el("span", { class: "label", text: "Analyst" }), el("span", { text: st.operator }),
       el("span", { class: "label", text: "Case" }), el("span", { text: st.case.id }),

@@ -1,8 +1,9 @@
 # Mordecai - action policy (enforced in code on every tool call)
 #
 # tiers:  auto (run) | notify (run + announce) | approve (analyst must approve) | deny (never)
-# posture: observe -> approve-tier actions are denied outright, except rules marked `observe: ask`
-#                     (endpoint collection, evidence download): those can still be requested and approved
+# posture: observe -> approve-tier actions are denied outright, except rules marked `observe: ask` (below:
+#                     endpoint collection, hunts, memory, evidence download, labels, vulnerability scans,
+#                     onboarding trials, final reports): those can still be requested and approved
 #          respond -> every approve-tier action is allowed once the analyst approves it
 # A `deny` rule wins wherever it sits: a call that any deny rule matches never runs, even when a broader
 # rule above it would allow it, and it matches tool names and argument values in any case. Among the other

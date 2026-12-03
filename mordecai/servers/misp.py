@@ -1,7 +1,7 @@
 """MCP server: MISP threat intelligence platform (your organisation's instance).
 
 Env: MISP_URL (https://misp.example), MISP_KEY (auth key), MISP_VERIFY (true|false|/path/ca.pem),
-     MISP_MAX_RESULTS (default 100), MISP_FEED_STALE_DAYS (default 7)
+     MISP_MAX_RESULTS (default 100), MISP_FEED_STALE_DAYS (default 7), MISP_TIMEOUT (seconds per request, 120)
 An indicator lookup covers MISP's events, its feed caches (feeds that are cached but not imported as events, such as
 Tor exit nodes or blocklists, are invisible to an event search) and its warninglists, in one call.
 Read tools run freely; writes are deliberately narrow:
