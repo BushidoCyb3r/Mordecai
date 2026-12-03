@@ -62,7 +62,9 @@ reports: {}
 
 # ---------------------------------------------------------------------------
 # Expert agents (definitions in mordecai/experts/*.md; add your own in extra_dir)
-# Route experts to different models: e.g. a big model for the orchestrator/hunter, a small fast one for triage.
+# Route experts to different models: e.g. a big model for Mordecai (the orchestrator) and the hunter, a small fast one
+# for triage. An expert with no model here uses Mordecai's. The dashboard's Settings > Agent models does the same
+# without editing this file, and its choices win over these.
 # ---------------------------------------------------------------------------
 experts:
   extra_dir: experts              # optional dir of additional/overriding expert .md files (relative to this file)
@@ -72,7 +74,7 @@ experts:
   disabled: []
 
 # ---------------------------------------------------------------------------
-# Orchestration: the orchestrator is the orchestrator; experts run as subagents it spawns and follows up with
+# Orchestration: Mordecai is the orchestrator; experts run as subagents it spawns and follows up with
 # ---------------------------------------------------------------------------
 orchestration:
   max_parallel: 4            # subagents working at once (lower it for a single local GPU)
@@ -164,7 +166,7 @@ dashboard:
     port: 8765
     case: ""                 # "" = the most recently used case
     posture: observe         # start safe; `scripts/start.sh --posture respond` allows response actions
-    model: ""                # "" = default_model in models.yaml (or MORDECAI_MODEL)
+    model: ""                # "" = default_model in models.yaml (or MORDECAI_MODEL); the picker's last choice wins
     tls_cert: secrets/tls/dashboard.crt   # self-signed for every address of this host; made by start.sh, renewed
     tls_key: secrets/tls/dashboard.key    #   before expiry or when the host's addresses change
     run_dir: ../run          # pid, log and the current token (mode 700, git-ignored)

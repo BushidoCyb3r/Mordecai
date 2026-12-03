@@ -595,8 +595,8 @@ class Dashboard:
             "models_files": [str(f) for f in self.cfg.model_files],
             "models_error": self.cfg.models_error,
             "connectors": h.mcp.status,
-            "experts": [{"name": n, "title": e.title, "description": e.description, "model": e.model or h.model_name}
-                        for n, e in h.experts.items()],
+            "experts": [{"name": n, "title": e.title, "description": e.description, "model": e.model or "",
+                         **dict(zip(("runs_on", "problem"), h.expert_model(e)))} for n, e in h.experts.items()],
             "conversation": h.conversation and {k: h.conversation.get(k) for k in ("id", "title", "created")},
             "subagents": [{**{k: v for k, v in sa.meta().items() if k != "context"},
                            "elapsed": round(time.time() - sa.started, 1) if sa.status == "running" and sa.started else None}
@@ -1053,7 +1053,16 @@ def create_app(dash: Dashboard) -> Starlette:
         if dash.run_task and not dash.run_task.done():
             return JSONResponse({"error": "cannot switch model during an operation"}, 409)
         dash.harness.switch_model(str(d["name"]))
+        dash._remember(model=dash.harness.model_name)  # Mordecai starts on it next time too
         dash.emit("model_switched", {"model": dash.harness.model_name})
+        return JSONResponse({"ok": True})
+
+    async def expert_model(request: Request) -> Response:
+        d = await body(request)
+        if dash.run_task and not dash.run_task.done():
+            return JSONResponse({"error": "cannot change an agent's model during an operation"}, 409)
+        dash.harness.set_expert_model(str(d.get("expert", "")), str(d.get("model", "")), user_of(request))
+        dash.emit("settings_changed", {"expert_model": d.get("expert")})
         return JSONResponse({"ok": True})
 
     # -- settings --
@@ -1225,6 +1234,7 @@ def create_app(dash: Dashboard) -> Starlette:
         Route("/api/retro", guard(retro, True), methods=["POST"]),
         Route("/api/rate", guard(rate, True), methods=["POST"]),
         Route("/api/model", guard(model, True), methods=["POST"]),
+        Route("/api/expert_model", guard(expert_model, True), methods=["POST"]),
         Route("/api/settings/startup", guard(setting_startup_get)),
         Route("/api/settings/posture", guard(setting_posture, True), methods=["POST"]),
         Route("/api/settings/case", guard(setting_case, True), methods=["POST"]),

@@ -19,7 +19,7 @@ and the expert team **writes, scores and revises its own skills** as it works.
                                            |
                      mordecai dashboard (web GUI)  |  chat  |  run
                                            |
-     +--------------------- Security Operations Orchestrator ----------------------+
+     +------------------------ Mordecai (the orchestrator) ------------------------+
      |  subagent_spawn / subagent_message  ->  SA-001, SA-002 ... (parallel)       |
      |  <- structured reports (bottom line, key facts, evidence, tasks)            |
      |  experts: alert_triage threat_hunter network_analyst endpoint_analyst       |
@@ -90,7 +90,7 @@ scripts/start.sh --case IR-2026-0042                            # web GUI -> ope
 .venv/bin/mordecai run    --case HUNT-0007 --playbook hunt "Kerberoasting against service accounts, last 14 days"
 ```
 
-In `chat` you type to the **orchestrator**, which plans and tasks expert subagents. `chat` and `dashboard` resume the
+In `chat` you type to **Mordecai**, the orchestrator, which plans and tasks expert subagents. `chat` and `dashboard` resume the
 case's most recent conversation; pass `--new` for a fresh one or `--conversation <id>` for a specific one.
 Useful commands: `/playbook`, `/subagents`, `/conversations`, `/new`, `/open <id>`, `/delete <id>`, `/skills`,
 `/experts`, `/tools`, `/model <profile>`, `/case`, `/verdict FIN-0001 fp <why>`, `/remember`, `/retro`, `/rate`,
@@ -111,19 +111,19 @@ single-page app (no CDNs, system fonts), so it works air-gapped, and nothing rel
 - **Sidebar.** The case's conversations (switch in place, rename, delete with a typed confirmation), and
   pages for Operations, Learning, Skills, Memory, Audit log, Action policy, Connectors and Settings, with badges for
   anything waiting on you.
-- **Transcript.** Grouped by turn. The orchestrator's work folds into a "Worked for 2 m 14 s" section of one-line
+- **Transcript.** Grouped by turn. Mordecai's work folds into a "Worked for 2 m 14 s" section of one-line
   steps (each expandable to its arguments and result); its answer is rendered markdown. Subagent reports
   appear as cards that open the subagent's own thread. Long conversations stay fast: the newest 40 turns are in
   the page, and earlier ones come back as you scroll up (or press **Show earlier turns**). Turns off screen are
   not laid out until you reach them.
-- **Streaming.** Replies appear word by word as the model writes them: the orchestrator's in the transcript, each
+- **Streaming.** Replies appear word by word as the model writes them: Mordecai's in the transcript, each
   subagent's in its row of the subagents panel and in its open thread. When a reply is complete it is
   replaced by the rendered text in the same place. A browser that reloads or reconnects mid-reply picks up
   the text written so far. Streamed text is display-only; the saved conversation keeps the finished reply.
 - **Subagents panel.** Above the message box: every subagent with live status, elapsed time and latest
   activity. **Steer** queues guidance that the subagent receives before its next step; **Stop** cancels
-  that one subagent, also while it waits for a free slot (the orchestrator gets a "stopped" report and carries on). The
-  composer's Stop ends the whole operation: the orchestrator, every subagent, and any process their tools started
+  that one subagent, also while it waits for a free slot (Mordecai gets a "stopped" report and carries on). The
+  composer's Stop ends the whole operation: Mordecai, every subagent, and any process their tools started
   (a plaso run or a scan, with its worker processes).
 - **Approvals.** A banner, an inline card and a review dialog with the action, target, policy rule, the
   agent's action summary and the arguments. Approve takes a confirming second click; every decision and
@@ -139,7 +139,7 @@ single-page app (no CDNs, system fonts), so it works air-gapped, and nothing rel
   report, every citation (`[FIN-0001]`, `[EV-12]`, `[FILE:hunt_plan_x.md]`) opens the case data it points at,
   with a link to the item in the case panel. **Word (.docx)** exports the report; every markdown plan and report
   in Plans & reports has the same button.
-- **Status bar.** Posture, the orchestrator's context use, tokens per second (generation speed, excluding the wait
+- **Status bar.** Posture, Mordecai's context use, tokens per second (generation speed, excluding the wait
   for the first token, which is shown on hover), connector health, approvals waiting, audit-chain state.
 - **Keyboard.** Ctrl+K command palette (conversations, subagents, playbooks, pages, models), Ctrl+Shift+O
   new conversation, Ctrl+. case panel, Ctrl+/ shortcuts, `/` to focus the message box, Esc to close. The first
@@ -194,9 +194,12 @@ provider-side fallbacks. Switch with the picker, `--model`,
 - `tool_mode: text` serves models without function calling. Tools go into the prompt and the model replies with
   Hermes-style `<tool_call>{...}</tool_call>`. Native mode also falls back to parsing these tags when a model
   leaks them into its text.
-- Each expert can run on a different model (`experts.overrides`), e.g. a large model for the orchestrator and
-  hunter, and a small fast one for triage.
-- Both providers stream (`stream: true`, the default). The CLI prints the orchestrator's reply as it is written
+- Mordecai and each expert can run on a different model, e.g. a large model for Mordecai and the hunter, and a
+  small fast one for triage. Choose them on the dashboard (Settings > Agent models) or in `config/harness.yaml`
+  (`experts.overrides`); the dashboard's choice wins. An expert without one uses Mordecai's model. A change applies
+  to subagents started after it, and the dashboard keeps its choices (Mordecai's picker choice too) for the next
+  start. `/experts` and `mordecai doctor` show each expert's model and flag one that is not set up.
+- Both providers stream (`stream: true`, the default). The CLI prints Mordecai's reply as it is written
   when attached to a terminal (`MORDECAI_NO_STREAM=1` turns that off). If an OpenAI-compatible gateway rejects a
   streaming request while the same request works without streaming, the backend stops asking for the rest
   of the session. `stream: false` disables OpenAI-compatible request streaming; for Anthropic it only hides
@@ -227,13 +230,13 @@ on which model, is your organization's decision, not this project's.
   individual. Where your rules require each user to be uniquely identified and authenticated, the harness does
   not meet them yet.
 
-## Expert agents: orchestrator and subagents
+## Expert agents: Mordecai and subagents
 
 Each expert is a markdown file in `mordecai/experts/` containing a prompt and frontmatter
 (tool allowlist globs, optional model, step budget). To add your own or override one, put a `.md` file in
 `config/experts/`.
 
-The orchestrator is the **orchestrator**, and experts run as its **subagents**:
+**Mordecai** is the orchestrator, and experts run as its **subagents**:
 
 - **Spawning.** `subagent_spawn(expert, task, context, expected_output)` creates a subagent with an id
   (`SA-001`…), a scoped brief, and its own context window. The brief includes the relevant memories and
@@ -241,14 +244,14 @@ The orchestrator is the **orchestrator**, and experts run as its **subagents**:
 - **Follow-ups.** `subagent_message(id, message)` goes back to the same subagent with a follow-up, a
   correction or a related task. It still has its earlier work, even after a restart. `subagent_list`
   shows the roster.
-- **Reporting.** Subagents report only to the orchestrator and finish every task with `submit_report`:
+- **Reporting.** Subagents report only to Mordecai and finish every task with `submit_report`:
   status (completed / blocked / needs_input / failed), bottom line, key facts, evidence, confidence, open
   questions, recommended tasks and skills used. A model that skips the tool still has its free-text answer
   passed on, marked as unstructured. Each report has an id: `SA-003.2` is SA-003's second report.
-- **Hand-offs by reference.** The orchestrator never has to re-type what it already has, which keeps its context small
+- **Hand-offs by reference.** Mordecai never has to re-type what it already has, which keeps its context small
   on long investigations:
-  - A report reaches the orchestrator in full. After `orchestration.report_full_calls` more orchestrator model calls (2 by
-    default; 0 turns this off) it is shortened in the orchestrator's context to the bottom line, key facts, open
+  - A report reaches Mordecai in full. After `orchestration.report_full_calls` more of Mordecai's model calls (2 by
+    default; 0 turns this off) it is shortened in Mordecai's context to the bottom line, key facts, open
     questions, recommended tasks and every identifier its details mention (IPs, hashes, client ids, ATT&CK
     ids, times, case ids). The full report stays in the conversation, and `case_get(["SA-003.2"])` shows it.
   - `subagent_spawn` and `subagent_message` take `refs`: ids of case records (`FIN-`, `IOC-`, `TIM-`, `EVI-`,
@@ -258,14 +261,14 @@ The orchestrator is the **orchestrator**, and experts run as its **subagents**:
     `case_read_artifact`, which is jailed to the case's `artifacts/` folder (symlinks are resolved before the
     check). It pages by byte offset and can search for a value.
 - **Limits.** Subagents cannot spawn agents. When they need another expert they recommend the task, and
-  the orchestrator decides. Each subagent only sees its expert's allowlisted tools.
+  Mordecai decides. Each subagent only sees its expert's allowlisted tools.
 
 ## Chat history
 
-Every conversation is saved: the feed you saw, plus the orchestrator's and every subagent's model
+Every conversation is saved: the feed you saw, plus Mordecai's and every subagent's model
 context. Nothing expires; a conversation stays until you delete it.
 
-- **Resuming.** `chat` and `dashboard` resume the latest conversation for the case, with the orchestrator and all
+- **Resuming.** `chat` and `dashboard` resume the latest conversation for the case, with Mordecai and all
   subagents restored.
 - **Browsing.** `mordecai history list [--case X]` and `history show <id>`, or the dashboard's
   conversation list.
@@ -662,7 +665,7 @@ skill or model change.
    - **Retro.** `/retro` first asks every subagent to reflect on its own work and revise its skills. Each is told
      whether its procedure worked (its report, your true-positive verdicts and rating, how many steps); a multi-step
      procedure you confirmed that no skill covers is to be written as a skill. The
-     orchestrator then writes lessons, fixes struggling skills, and can write skills for any expert
+     Mordecai then writes lessons, fixes struggling skills, and can write skills for any expert
      (`for_expert`).
    - **Review.** Agent-written skills and revisions wait for your review (`mordecai skills review`, or
      the Skills tab). Skills are instructions to the team, and agents learn from attacker-controlled

@@ -669,8 +669,8 @@ model. The top of the file documents every field.
 - **Secrets never go in either file.** Write `${VARIABLE}` there and put the value in `config/.env`.
 - **The default** is `default_model:`. The shipped one is the `my-local-model` template, so until you fill it in or
   choose another profile, a run stops at once and says which model to set up. Set yours with `default_model:` in
-  `models.local.yaml` (or `MORDECAI_MODEL` in `.env`); `--model` or the picker overrides it for a run. Restart to apply
-  a changed default, or select the model in the picker now. The harness does not automatically switch profiles
+  `models.local.yaml` (or `MORDECAI_MODEL` in `.env`); `--model` or the picker overrides it (the dashboard keeps the picker's
+  choice for the next start). Restart to apply a changed default, or select the model in the picker now. The harness does not automatically switch profiles
   or providers. Its Anthropic backend does request server-side fallback for certain configured model IDs,
   including the shipped Opus/Sonnet IDs.
 - **The picker reloads edited profiles**, but existing agents can retain their old backend/credentials.
@@ -705,7 +705,8 @@ model. The top of the file documents every field.
 
 **Validate the model on representative work.** Tool-calling support alone does not establish investigation
 quality. The harness supplies sample warnings, empty-reply nudges and a repetition guard; these do not
-guarantee correct conclusions. `experts.overrides` in `config/harness.yaml` can give each expert its own model.
+guarantee correct conclusions. Each expert can have its own model: the dashboard's Settings > Agent models, or `experts.overrides` in
+`config/harness.yaml` (the dashboard's choice wins). An expert without one uses Mordecai's (the orchestrator's) model.
 
 ---
 
@@ -1471,7 +1472,7 @@ Planning and hunting are separate jobs:
 - **threat_hunter** executes hunts. It runs a plan only when you ask for that plan.
 
 **How a hunt plan is made** (the **hunt_plan** playbook):
-1. **The playbook instructs the orchestrator to check with you first**, before planning or surveying systems. It asks how to
+1. **The playbook instructs Mordecai (the orchestrator) to check with you first**, before planning or surveying systems. It asks how to
    build the plan:
    - from your input only;
    - by surveying the connected systems (platforms, which data sources and fields exist);
@@ -1488,7 +1489,7 @@ Planning and hunting are separate jobs:
    - lists telemetry gaps.
 3. **The plan and an ATT&CK Navigator layer** are saved to the case's **hunt plans folder**,
    `cases/<case-id>/hunt_plans/`. Earlier versions are kept in `older/`.
-4. **Hunting happens only when you say so.** Ask the orchestrator to hunt from a plan by name. The threat_hunter finds it
+4. **Hunting happens only when you say so.** Ask Mordecai to hunt from a plan by name. The threat_hunter finds it
    in the hunt plans folder (`hunt_plan_list` / `hunt_plan_read`), runs it over the window you approve, and saves
    `hunt_results_<actors>.md` next to it. The threat_hunter can always read the folder, but reading a plan never
    starts a hunt.

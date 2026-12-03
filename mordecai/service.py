@@ -38,7 +38,7 @@ STOP_TIMEOUT_S = 30
 
 
 # ---- settings ----------------------------------------------------------------------------------------
-STARTUP_KEYS = ("host", "case", "posture", "firewall")  # start-up defaults (Settings changes the first three)
+STARTUP_KEYS = ("host", "case", "posture", "firewall", "model")  # start-up defaults (Settings: all but firewall; model: the picker)
 CASE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 ALL, LOCAL = "0.0.0.0", "127.0.0.1"  # every interface (other devices can connect) | this host only
 
@@ -62,13 +62,42 @@ def dashboard_settings_path(cfg: HarnessConfig) -> Path:
     return sp if sp.is_absolute() else cfg.root / sp
 
 
-def saved_startup(cfg: HarnessConfig) -> dict[str, Any]:
+def _read_settings(cfg: HarnessConfig) -> dict[str, Any]:
     try:
         data = json.loads(dashboard_settings_path(cfg).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {}
-    serve = data.get("serve") if isinstance(data, dict) else None
-    return {k: v for k, v in (serve or {}).items() if k in STARTUP_KEYS} if isinstance(serve, dict) else {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_settings(cfg: HarnessConfig, data: dict[str, Any]) -> None:
+    path = dashboard_settings_path(cfg)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+    os.replace(tmp, path)
+
+
+def saved_startup(cfg: HarnessConfig) -> dict[str, Any]:
+    serve = _read_settings(cfg).get("serve")
+    out = {k: v for k, v in serve.items() if k in STARTUP_KEYS} if isinstance(serve, dict) else {}
+    if out.get("model") not in cfg.models:  # a profile removed since it was picked: back to default_model
+        out.pop("model", None)
+    return out
+
+
+def saved_expert_models(cfg: HarnessConfig) -> dict[str, str]:
+    """Each expert's model chosen on the dashboard ("" = the same as Mordecai). Overrides harness.yaml."""
+    em = _read_settings(cfg).get("expert_models")
+    return {str(k): str(v) for k, v in em.items()} if isinstance(em, dict) else {}
+
+
+def save_expert_model(cfg: HarnessConfig, expert: str, model: str) -> None:
+    data = _read_settings(cfg)
+    data["expert_models"] = {**saved_expert_models(cfg), expert: model}
+    _write_settings(cfg, data)
 
 
 def validate_startup(values: dict[str, Any]) -> dict[str, str]:
@@ -84,6 +113,8 @@ def validate_startup(values: dict[str, Any]) -> dict[str, str]:
     if posture not in ("observe", "respond"):
         raise ValueError("posture: observe or respond")
     out["posture"] = posture
+    if model := str(values.get("model", "")).strip():
+        out["model"] = model  # Mordecai's model profile from the picker (the caller checked it is usable)
     firewall = str(values.get("firewall", "")).strip()
     if firewall not in ("", "open", "leave"):
         raise ValueError("firewall: open or leave")
@@ -94,20 +125,10 @@ def validate_startup(values: dict[str, Any]) -> dict[str, str]:
 
 def save_startup(cfg: HarnessConfig, **values: str) -> None:
     """Remember start-up choices (from start.sh's questions or the Settings page) as the next start's defaults."""
-    path = dashboard_settings_path(cfg)
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        data = data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError):
-        data = {}
+    data = _read_settings(cfg)
     serve = data.get("serve") if isinstance(data.get("serve"), dict) else {}
     data["serve"] = {**serve, **validate_startup({**{"host": ALL, "case": "", "posture": "observe"}, **serve, **values})}
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=2)
-    os.replace(tmp, path)
+    _write_settings(cfg, data)
 
 
 def ask_startup(cfg: HarnessConfig, opts: dict[str, Any], ask=input) -> dict[str, Any]:

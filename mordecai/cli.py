@@ -26,7 +26,7 @@ BANNER = f"""{C['b']}{NAME}{C['x']} v{__version__} - Defensive Security Operatio
 {C['dim']}type /help for commands. Every tool call is policy-gated and audited.{C['x']}"""
 
 HELP = """
-  <text>                       talk to the orchestrator (the orchestrator; it assigns expert subagents)
+  <text>                       talk to Mordecai (the orchestrator; it assigns expert subagents)
   /playbook <name> <details>   run a playbook: triage | hunt | hunt_plan | incident_response | compromise_assessment
                                | forensics | vulnerability_assessment (every action needs your approval)
                                | emulation_plan | report | code
@@ -38,7 +38,8 @@ HELP = """
   /delete <conversation-id>    delete a conversation permanently (asks you to confirm)
   /skills                      skills and how they are doing; /skills pending  shows proposals awaiting review
   /tools                       list tools with their policy tier
-  /models  |  /model <name>    list / switch the orchestrator's model profile
+  /models  |  /model <name>    list / switch Mordecai's model profile (experts: Settings > Agent models or
+                               harness.yaml experts.overrides)
   /case                        show case summary
   /verdict <FIN-id> <tp|fp|benign|inconclusive> [note]   adjudicate a finding (feeds learning)
   /remember <kind> <title> :: <content>                  add analyst knowledge (approved immediately)
@@ -102,6 +103,14 @@ def _print_models(cfg, current: str) -> None:
             why = p.problem()
             state = f"{C['y']}needs setup: {why}{C['x']}" if why else f"{C['dim']}{p.provider} {p.model} tool_mode={p.tool_mode}{C['x']}"
             print(f"  {'*' if p.name == current else ' '} {p.name:18s} {(p.label or p.name)[:28]:28s} {state}")
+
+
+def _print_experts(h) -> None:
+    """Each expert's model (its own, else Mordecai's) and what that model still needs."""
+    for n, e in h.experts.items():
+        model, why = h.expert_model(e)
+        note = f"{C['y']}needs setup: {why}{C['x']}" if why else f"{C['dim']}{e.description}{C['x']}"
+        print(f"  {n:20s} {model + ('' if e.model else ' (same as Mordecai)'):38s} {note}")
 
 
 def _file_link(path: str) -> str:
@@ -315,8 +324,7 @@ async def chat(h) -> None:
             elif line.startswith("/skills"):
                 _print_skills(h.skills, pending=line.strip().endswith("pending"))
             elif line == "/experts":
-                for n, e in h.experts.items():
-                    print(f"  {n:20s} model={e.model or h.model_name:16s} {e.description}")
+                _print_experts(h)
             elif line == "/tools":
                 for t in h.registry.tools.values():
                     tier, why = h.policy.classify(t.name, {}, t.annotations, t.server)
@@ -326,7 +334,7 @@ async def chat(h) -> None:
                 _print_models(h.cfg, h.model_name)
             elif line.startswith("/model "):
                 h.switch_model(line.split(maxsplit=1)[1])
-                print(f"lead now on {h.model_name}")
+                print(f"Mordecai now on {h.model_name}")
             elif line.startswith("/verdict "):
                 parts = line.split(maxsplit=3)
                 ok = h.set_verdict(parts[1], parts[2], parts[3] if len(parts) > 3 else "")
@@ -834,6 +842,8 @@ def main(argv: list[str] | None = None) -> None:
             if note := policy_drift_note(h.cfg):
                 print(f"  {C['y']}Policy: {note}{C['x']}")
             _print_models(h.cfg, h.model_name)
+            print("  experts")
+            _print_experts(h)
             print()
             for t in h.registry.tools.values():
                 tier, why = h.policy.classify(t.name, {}, t.annotations, t.server)

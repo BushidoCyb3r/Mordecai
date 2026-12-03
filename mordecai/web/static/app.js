@@ -444,10 +444,10 @@ function buildOps() {
   ui.jump = el("button", { type: "button", class: "btn jump", hidden: true, onclick: scrollBottom }, icon("chevD", 15), "Jump to latest");
   ui.feedScroll = el("div", { class: "feed-scroll", onscroll: onFeedScroll }, ui.feed, ui.jump);
   ui.subframe = el("div", { class: "subframe", hidden: true });
-  ui.input = el("textarea", { id: "composer", rows: 1, placeholder: "Task the orchestrator…", "aria-label": "Message the orchestrator", oninput: onComposerInput, onkeydown: onComposerKey });
+  ui.input = el("textarea", { id: "composer", rows: 1, placeholder: "Task Mordecai…", "aria-label": "Message Mordecai", oninput: onComposerInput, onkeydown: onComposerKey });
   ui.pbPill = el("div", { class: "pb-pill", hidden: true });
   ui.pbBtn = el("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: (e) => openMenu(e.currentTarget, playbookMenu()) }, icon("list", 15), "Playbook");
-  ui.modelBtn = el("button", { type: "button", class: "btn btn-ghost btn-sm", title: "Model for the orchestrator (config/models.yaml)", onclick: (e) => openModelMenu(e.currentTarget) });
+  ui.modelBtn = el("button", { type: "button", class: "btn btn-ghost btn-sm", title: "Mordecai's model (config/models.yaml)", onclick: (e) => openModelMenu(e.currentTarget) });
   ui.sendBtn = el("button", { type: "submit", class: "btn btn-primary icon-btn", "aria-label": "Send", title: "Send" }, icon("up", 16, 2));
   const form = el("form", { class: "composer", onsubmit: (e) => { e.preventDefault(); sendOrStop(); } },
     ui.pbPill, ui.input,
@@ -461,7 +461,7 @@ function renderHeader() {
   const c = st.conversation;
   S.ui.title.textContent = c ? (c.title || "Untitled") : "New conversation";
   const n = [...S.subs.values()].filter((s) => s.expert).length;
-  S.ui.sub.textContent = `${st.case.id} · orchestrator on ${modelLabel(st.model)}${n ? " · " + plural(n, "subagent") : ""}`;
+  S.ui.sub.textContent = `${st.case.id} · Mordecai on ${modelLabel(st.model)}${n ? " · " + plural(n, "subagent") : ""}`;
   const respond = st.posture === "respond";
   clear(S.ui.posture).append(el("span", { class: "dot" + (respond ? " red" : "") }), respond ? "RESPOND" : "OBSERVE");
   S.ui.posture.className = "posture" + (respond ? " respond" : "");
@@ -549,7 +549,7 @@ function renderStatus() {
   const t = S.telemetry;
   if (t && t.context_pct !== undefined && t.context_pct !== null) {
     const bar = el("span", { class: "meter" + (t.context_pct >= 75 ? " hot" : "") }, el("span", { css: { width: Math.min(100, t.context_pct) + "%" } }));
-    s.append(el("span", { title: "Share of the orchestrator's context window in use" }, `Context ${t.context_pct}%`, bar));
+    s.append(el("span", { title: "Share of Mordecai's context window in use" }, `Context ${t.context_pct}%`, bar));
   }
   if (t && t.tok_s) s.append(el("span", { title: t.ttft ? `Last reply: first token after ${t.ttft} s` : "Output speed of the last reply", text: `${t.tok_s} tok/s` }));
   const up = Object.values(st.connectors || {}).filter((v) => String(v).startsWith("connected")).length;
@@ -565,8 +565,8 @@ function renderComposerState() {
   const btn = clear(S.ui.sendBtn);
   if (S.running) { btn.append(icon("stop", 15, 2.2)); btn.setAttribute("aria-label", "Stop the operation"); btn.title = "Stop the operation"; }
   else { btn.append(icon("up", 16, 2)); btn.setAttribute("aria-label", "Send"); btn.title = "Send"; }
-  S.ui.input.placeholder = S.running ? "The orchestrator is working. Stop it, or wait for its report."
-    : st.interrupted ? "Resume or end the interrupted operation above, or send a new task (that ends it)" : "Task the orchestrator…";
+  S.ui.input.placeholder = S.running ? "Mordecai is working. Stop it, or wait for its report."
+    : st.interrupted ? "Resume or end the interrupted operation above, or send a new task (that ends it)" : "Task Mordecai…";
   if (S.playbook) {
     clear(S.ui.pbPill).append(icon("list", 13), `Playbook: ${humanPb(S.playbook)}`,
       el("button", { type: "button", "aria-label": "Remove playbook", onclick: () => setPlaybook("") }, icon("x", 13, 2)));
@@ -647,7 +647,7 @@ function showHero() {
   const pbs = (S.st.playbooks || []).map((p) => el("button", { type: "button", class: "pb-card", onclick: () => setPlaybook(p) },
     el("strong", { text: humanPb(p) }), el("span", { text: PB_DESC[p] || "Run this playbook" })));
   S.hero = el("div", { class: "hero" }, logo(76, "mark"), el("h2", { text: "What are we defending today?" }),
-    el("p", { text: "Describe the alert, hunt or incident in plain language. The orchestrator plans the work, tasks expert subagents and asks you before any response action." }),
+    el("p", { text: "Describe the alert, hunt or incident in plain language. Mordecai plans the work, tasks expert subagents and asks you before any response action." }),
     el("div", { class: "pb-grid" }, pbs));
   S.ui.feed.append(S.hero);
 }
@@ -681,7 +681,7 @@ function newTurn(kind, data, ts) {
   t.lead = el("div", { class: "lead", hidden: true },
     el("div", { class: "avatar" }, logo(18)),
     el("div", { class: "lead-body" },
-      el("div", { class: "who" }, el("strong", { text: "Security Operations Orchestrator" }), el("span", { class: "muted", text: ` · ${fmtClock(ts)}` })),
+      el("div", { class: "who" }, el("strong", { text: "Mordecai" }), el("span", { class: "muted", text: ` · ${fmtClock(ts)}` })),
       t.work, t.answer, t.cards, t.extras));
   t.root.append(t.lead);
   mutate(() => S.ui.feed.append(t.root));
@@ -971,7 +971,7 @@ const H = {
     if (st.bodyEl) { clear(st.bodyEl).append(...toolDetail(st)); }
   },
   subagent_spawn(d, ev) {
-    const s = sub(d.id, { expert: d.expert, title: d.title, task: d.task, status: "running", started: ev.ts, ended: 0, report: null, activity: "Starting" });
+    const s = sub(d.id, { expert: d.expert, model: d.model || "", title: d.title, task: d.task, status: "running", started: ev.ts, ended: 0, report: null, activity: "Starting" });
     s.seen = true;
     const t = ensureTurn(ev.ts); t.subs.add(d.id);
     s.step = addStep(t, { icon: "users", what: `Spawned ${d.id} · ${shortTitle(d.title)}`, detail: d.task, body: () => subStepBody(d.id) });
@@ -1069,7 +1069,7 @@ const H = {
   },
   compact(d, ev) {
     if (!isLead(d)) { subLog(d.agent_id || d.agent, "text", { text: `Compacted ${d.dropped} old messages` }, ev.ts); return; }
-    addStep(ensureTurn(ev.ts), { icon: "refresh", what: "Compacted the orchestrator's context", detail: `${plural(d.dropped, "older message")} summarized` });
+    addStep(ensureTurn(ev.ts), { icon: "refresh", what: "Compacted Mordecai's context", detail: `${plural(d.dropped, "older message")} summarized` });
   },
   telemetry(d) {
     if (S.live.has(d.agent_id)) { S.live.delete(d.agent_id); liveChanged(d.agent_id); } // the call ended without text
@@ -1222,6 +1222,7 @@ function applyState(st) {
   syncPending(st.pending);
   for (const m of st.subagents || []) {
     const s = sub(m.id);
+    s.model = m.model || "";
     if (!s.seen) Object.assign(s, { expert: m.expert, title: m.title, task: m.task, status: m.status, report: m.last_report || null });
     else if (["running", "queued"].includes(m.status) && ["running", "queued"].includes(s.status)) s.status = m.status;
     // nothing is running: the server's status is final (a replayed feed shows a subagent cut off by a restart as running)
@@ -1287,7 +1288,7 @@ function deleteDialog(c) {
     catch (e) { toast(e.message, true); }
   });
   const dlg = openDialog({ title: "Delete this conversation?", sub: c.title, iconName: "trash",
-    body: [el("p", { css: { margin: "0" }, text: `This removes the conversation's ${plural(c.events, "event")}, the orchestrator's and every subagent's context, and its transcripts. It cannot be undone.` }),
+    body: [el("p", { css: { margin: "0" }, text: `This removes the conversation's ${plural(c.events, "event")}, Mordecai's and every subagent's context, and its transcripts. It cannot be undone.` }),
       el("p", { class: "muted small", css: { margin: "0" }, text: "The case record, the audit log, and the memories and skills learned from it are kept. The deletion is audited." }), input],
     foot: [el("span", { class: "note" }), el("button", { type: "button", class: "btn", onclick: () => dlg.close() }, "Cancel"), btn] });
 }
@@ -1329,7 +1330,7 @@ function modelGroups(models) {
   return groups;
 }
 async function switchModel(m) {
-  try { await api("/api/model", { name: m.name }); toast(`Orchestrator now on ${m.label}`); scheduleRefresh(); } catch (e) { toast(e.message, true); }
+  try { await api("/api/model", { name: m.name }); toast(`Mordecai now on ${m.label}`); scheduleRefresh(); } catch (e) { toast(e.message, true); }
 }
 // Profiles come from config/models.yaml (+ models.local.yaml); the state is re-read first so file edits show up.
 async function openModelMenu(anchor) {
@@ -1598,11 +1599,11 @@ function renderThread(box, s) {
   box.append(el("div", { class: "insp-head" },
     el("button", { type: "button", class: "btn btn-ghost icon-btn", "aria-label": "Back to the case", title: "Back to the case", onclick: () => { S.insp.thread = null; renderInsp(); } }, icon("chevL")),
     el("div", { class: "t" }, el("strong", { text: `${s.id} · ${shortTitle(s.title)}` }),
-      el("span", { class: "muted small" }, s.expert, " · ", el("span", { "data-elapsed": s.id, text: elapsedText(s) }))),
+      el("span", { class: "muted small" }, s.expert, s.model ? ` · on ${modelLabel(s.model)}` : "", " · ", el("span", { "data-elapsed": s.id, text: elapsedText(s) }))),
     statusChip(s.status), inspClose()));
   const body = el("div", { class: "insp-body" });
   box.append(body);
-  body.append(el("div", { class: "thread-sec" }, el("div", { class: "label", text: "Task from the orchestrator" }), el("div", { css: { fontSize: "13px" }, text: s.task || "" })));
+  body.append(el("div", { class: "thread-sec" }, el("div", { class: "label", text: "Task from Mordecai" }), el("div", { css: { fontSize: "13px" }, text: s.task || "" })));
   if (run) {
     const ta = el("textarea", { id: "steer-input", class: "field", rows: 2, placeholder: "Guidance for this subagent, delivered before its next step", "aria-label": "Guidance for the subagent",
       value: S.steerDrafts.get(s.id) || "", oninput: () => S.steerDrafts.set(s.id, ta.value) });
@@ -1638,7 +1639,7 @@ function renderThread(box, s) {
     else if (e.kind === "skill_used") { threadRow(list, "book", `Loaded skill ${d.skill}`, `v${d.version}`); shown++; }
     else if (e.kind === "skill_proposed") { threadRow(list, "book", `Proposed skill ${d.skill} v${d.version}`, d.change_note || ""); shown++; }
     else if (e.kind === "steer") { threadRow(list, "steer", "Your guidance", firstLine(d.message, 200)); shown++; }
-    else if (e.kind === "message") { threadRow(list, "chat", "Follow-up from the orchestrator", firstLine(d.message, 200), false, () => md(d.message)); shown++; }
+    else if (e.kind === "message") { threadRow(list, "chat", "Follow-up from Mordecai", firstLine(d.message, 200), false, () => md(d.message)); shown++; }
   }
   const lv = S.live.get(s.id);
   if (!shown && lv && lv.text) list.hidden = true; // nothing logged yet: the live text below is all there is
@@ -1658,7 +1659,7 @@ function renderThread(box, s) {
       el("div", { class: "card" }, md(parts.join("\n")))));
   }
   if (!run) {
-    body.append(el("div", { class: "thread-sec" }, el("div", { class: "muted small", text: `${s.id} keeps its context. Ask the orchestrator to follow up with it to continue this line of work.` }),
+    body.append(el("div", { class: "thread-sec" }, el("div", { class: "muted small", text: `${s.id} keeps its context. Ask Mordecai to follow up with it to continue this line of work.` }),
       el("div", {}, el("button", { type: "button", class: "btn btn-sm", onclick: () => { S.ui.input.value = `Follow up with ${s.id}: `; onComposerInput(); S.ui.input.focus(); } }, icon("chat", 14), "Follow up"))));
   }
 }
@@ -2021,10 +2022,45 @@ const PAGES = {
       el("span", { class: "label", text: "Session" }), el("span", { class: "mono", text: st.session }),
       el("span", { class: "label", text: "Version" }), el("span", { text: `${st.ui.name} ${st.ui.version}` })));
     try { root.append(runSettings(await api("/api/settings/startup"))); } catch (e) { root.append(el("div", { class: "empty", text: "Could not load the posture, address and case settings: " + e.message })); }
-    root.append(modelSettings(st));
+    root.append(agentModels(st), modelSettings(st));
     root.append(el("h2", { css: { fontSize: "15px" }, text: "Keyboard shortcuts" }), shortcutsTable());
   },
 };
+/* ---------------------------------------------------------------- which model Mordecai and each expert use */
+function agentModels(st) {
+  const box = el("section", { class: "settings-sec" });
+  box.append(el("h2", { css: { fontSize: "15px" }, text: "Agent models" }),
+    el("p", { class: "muted small", css: { margin: "0 0 8px" } },
+      "Mordecai and each expert can run on a different model, for example a small fast one for an expert that needs less. An expert on \"Same as Mordecai\" follows Mordecai's model. A change applies to subagents started after it; one already started keeps its model. Choices made here are kept for the next start and win over ",
+      el("code", { text: "experts.overrides" }), " in harness.yaml. A hosted model receives everything that agent reads."));
+  const ready = st.models.filter((m) => m.ready);
+  const select = (label, value, same, onPick) => {
+    const known = !value || ready.some((m) => m.name === value);
+    const sel = el("select", { class: "field", "aria-label": `Model for ${label}`, disabled: S.running },
+      same ? el("option", { value: "", text: same }) : null,
+      known ? null : el("option", { value, disabled: true, text: `${value} (needs setup)` }),
+      [...modelGroups(ready)].map(([g, list]) => el("optgroup", { label: g }, list.map((m) => el("option", { value: m.name, text: `${m.label} · ${m.provider}` })))));
+    sel.value = value;
+    sel.addEventListener("change", async () => {
+      sel.disabled = true;
+      try { await onPick(sel.value); } catch (e) { toast(e.message, true); sel.value = value; }
+      await refreshState(); renderPage("settings");
+    });
+    return sel;
+  };
+  const row = (title, name, sel, problem) => el("tr", {},
+    el("td", {}, el("div", { text: title }), el("div", { class: "mono muted", css: { fontSize: "11.5px" }, text: name })),
+    el("td", {}, sel, problem ? el("div", {}, el("span", { class: "chip warn", text: "needs setup" }), el("span", { class: "muted small", text: " " + problem })) : null));
+  const lead = st.models.find((m) => m.name === st.model);
+  const tb = el("tbody", {}, row("Mordecai", "orchestrator", select("Mordecai", st.model, "", async (v) => {
+    await api("/api/model", { name: v }); toast(`Mordecai now on ${modelLabel(v)}`);
+  }), lead && !lead.ready ? lead.problem : ""));
+  for (const e of st.experts) tb.append(row(e.title, e.name, select(e.title, e.model, `Same as Mordecai (${modelLabel(st.model)})`, async (v) => {
+    await api("/api/expert_model", { expert: e.name, model: v }); toast(`${e.title} now on ${v ? modelLabel(v) : "the same model as Mordecai"}`);
+  }), e.problem));
+  box.append(el("div", { class: "table-box" }, el("table", { class: "list" }, el("thead", {}, el("tr", {}, ["Agent", "Model"].map((h) => el("th", { text: h })))), tb)));
+  return box;
+}
 /* ---------------------------------------------------------------- model profiles (config/models.yaml) */
 function modelSettings(st) {
   const box = el("section", { class: "settings-sec" });
@@ -2040,7 +2076,7 @@ function modelSettings(st) {
   for (const [g, list] of modelGroups(st.models)) {
     tb.append(el("tr", { class: "group-row" }, el("td", { colspan: "5", text: g })));
     for (const m of list) tb.append(el("tr", {},
-      el("td", {}, m.name === st.model ? el("span", { class: "chip red", text: "orchestrator" }) : null),
+      el("td", {}, m.name === st.model ? el("span", { class: "chip red", text: "Mordecai" }) : null),
       el("td", {}, el("div", { text: m.label }), el("div", { class: "mono muted", css: { fontSize: "11.5px" }, text: m.name })),
       el("td", { text: m.provider }), el("td", { class: "mono", text: m.model }),
       el("td", {}, m.ready ? el("span", { class: "chip ok", text: "ready" }) : el("span", { class: "chip warn", title: m.problem, text: "needs setup" }),
@@ -2321,7 +2357,7 @@ function paletteItems() {
   for (const p of st.playbooks || []) add("Playbooks", "list", `Start playbook: ${humanPb(p)}`, () => { go("ops"); setPlaybook(p); }, "", PB_DESC[p] || "");
   for (const s of S.subs.values()) if (s.expert) add("Subagents", "users", `${s.id} · ${shortTitle(s.title)}`, () => { go("ops"); openThread(s.id); }, s.status, s.task);
   for (const c of S.convs) add("Conversations", "chat", c.title || "Untitled", () => { go("ops"); openConversation(c.id); }, fmtRel(c.updated));
-  for (const m of st.models) if (m.name !== st.model && m.ready) add("Models", "box", `Switch the orchestrator to ${m.label}`, () => switchModel(m), m.model, m.name);
+  for (const m of st.models) if (m.name !== st.model && m.ready) add("Models", "box", `Switch Mordecai to ${m.label}`, () => switchModel(m), m.model, m.name);
   return items;
 }
 function openPalette() {

@@ -159,6 +159,57 @@ def test_parallel_bound_and_subagents_cannot_spawn(tmp_path, monkeypatch, max_pa
     assert "subagent_spawn" not in {t.name for t in na.agent.tools}
 
 
+def test_each_expert_runs_on_its_own_model(tmp_path, monkeypatch):
+    """Experts follow Mordecai's model unless routed to their own (the dashboard's choice wins over harness.yaml); a
+    subagent keeps the model it started on; an expert routed to a model that is not set up is refused up front."""
+    import yaml
+    from mordecai import service
+    path = write_config(tmp_path)
+    raw = yaml.safe_load(path.read_text())
+    raw["models"]["small"] = {"provider": "openai_compat", "base_url": "http://small/v1", "model": "s"}
+    raw["models"]["todo"] = {"provider": "openai_compat", "base_url": "http://todo/v1", "model": "CHANGE-ME"}
+    raw["experts"] = {"overrides": {"network_analyst": {"model": "small"}, "cti_analyst": {"model": "todo"},
+                                    "endpoint_analyst": {"model": "todo"}}}
+    path.write_text(yaml.safe_dump(raw))
+    cfg = load_config(path)
+    service.save_expert_model(cfg, "endpoint_analyst", "small")  # chosen on the dashboard: wins over harness.yaml
+    report = ("done", [("submit_report", {"status": "completed", "summary": "ok"})])
+    scripts = {"lead": [("Fan out.", [("subagent_spawn", {"expert": e, "task": "t"}) for e in
+                                      ("network_analyst", "endpoint_analyst", "cti_analyst", "threat_hunter")]), ("ok", [])],
+               NA: [report], EA: [report], "Threat Hunter": [report]}
+    backends: dict[str, ScriptedBackend] = {}
+
+    def make(prof):
+        b = backends.setdefault(prof.name, ScriptedBackend(scripts))
+        b.profile_name = prof.name
+        return b
+    monkeypatch.setattr(agent_mod, "make_backend", make)
+
+    async def go():
+        h = agent_mod.Harness(cfg, "MOD-1")
+        await h.start()
+        await h.investigate("go")
+        await h.close()
+        return h
+
+    h = asyncio.run(go())
+    runs = {s.expert: s.model for s in h.subagents.values()}
+    assert runs == {"network_analyst": "small", "endpoint_analyst": "small", "threat_hunter": "fake"}
+    assert set(backends["small"].seen) == {NA, EA} and set(backends["fake"].seen) == {"lead", "Threat Hunter"}
+    refused = [t for t in tool_outputs(h.lead.messages) if "cti_analyst" in t]
+    assert refused and "model profile 'todo', which is not usable yet" in refused[0] and "Agent models" in refused[0]
+    with pytest.raises(ValueError, match="not usable yet"):
+        h.set_expert_model("network_analyst", "todo")
+    with pytest.raises(ValueError, match="unknown expert"):
+        h.set_expert_model("nobody", "")
+    h.set_expert_model("network_analyst", "", by="tester")  # back to the same as Mordecai...
+    assert h.expert_model(h.experts["network_analyst"]) == ("fake", "")
+    na = next(s for s in h.subagents.values() if s.expert == "network_analyst")
+    assert h._build_subagent(na).backend.profile_name == "small"  # ...but the subagent it already ran keeps its model
+    assert service.saved_expert_models(cfg) == {"endpoint_analyst": "small", "network_analyst": ""}
+    assert agent_mod.load_experts(cfg)["network_analyst"].model is None  # the next start sees the choice too
+
+
 # ---------------------------------------------------------------------------
 # skills: create -> review -> retrieve -> use -> score -> revise -> approve / roll back
 # ---------------------------------------------------------------------------

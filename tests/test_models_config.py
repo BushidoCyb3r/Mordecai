@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import shutil
 import sys
@@ -16,6 +17,7 @@ from starlette.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_dashboard import H, login, make  # noqa: E402
 
+from mordecai import service  # noqa: E402
 from mordecai.config import load_config  # noqa: E402
 from mordecai.llm.openai_compat import OpenAICompatBackend  # noqa: E402
 
@@ -128,6 +130,36 @@ def test_picker_api(tmp_path, monkeypatch):
         assert r.status_code == 400 and "not usable yet" in r.json()["error"]
         assert c.post("/api/model", json={"name": "fake2"}, headers=H).status_code == 200
         assert c.get("/api/state").json()["model"] == "fake2"
+        # Mordecai's choice is kept for the next start, until that profile goes away
+        assert service.saved_startup(dash.cfg)["model"] == "fake2" and service.settings(dash.cfg, {})["model"] == "fake2"
+
+
+def test_agent_models_api(tmp_path, monkeypatch):
+    dash, app = make(tmp_path, monkeypatch, {})
+    (tmp_path / "models.yaml").write_text(yaml.safe_dump({"models": {
+        "todo": {"provider": "openai_compat", "base_url": "http://h/v1", "model": "CHANGE-ME"},
+        "small": {"provider": "openai_compat", "base_url": "http://h/v1", "model": "s"}}}))
+    with TestClient(app) as c:
+        login(c)
+        rows = {e["name"]: e for e in c.get("/api/state").json()["experts"]}
+        assert rows["alert_triage"]["model"] == "" and rows["alert_triage"]["runs_on"] == "fake"  # same as Mordecai
+        for bad, why in [({"expert": "alert_triage", "model": "todo"}, "not usable yet"),
+                         ({"expert": "alert_triage", "model": "nope"}, "unknown model profile"),
+                         ({"expert": "nobody", "model": ""}, "unknown expert")]:
+            r = c.post("/api/expert_model", json=bad, headers=H)
+            assert r.status_code == 400 and why in r.json()["error"]
+        assert c.post("/api/expert_model", json={"expert": "alert_triage", "model": "small"}).status_code == 403  # CSRF
+        assert c.post("/api/expert_model", json={"expert": "alert_triage", "model": "small"}, headers=H).status_code == 200
+        rows = {e["name"]: e for e in c.get("/api/state").json()["experts"]}
+        assert rows["alert_triage"]["model"] == "small" == rows["alert_triage"]["runs_on"] and rows["reporter"]["runs_on"] == "fake"
+        assert service.saved_expert_models(dash.cfg) == {"alert_triage": "small"}
+        # the profile it uses is broken later: the dashboard says so
+        (tmp_path / "models.yaml").write_text(yaml.safe_dump({"models": {
+            "small": {"provider": "openai_compat", "base_url": "http://h/v1", "model": "CHANGE-ME"}}}))
+        rows = {e["name"]: e for e in c.get("/api/state").json()["experts"]}
+        assert "CHANGE-ME" in rows["alert_triage"]["problem"]
+        assert any(r["event"] == "expert_model" and r["data"]["expert"] == "alert_triage"
+                   for r in map(json.loads, (dash.harness.case.dir / "audit.jsonl").read_text().splitlines()))
 
 
 # ---- config/.env: read at startup and re-read while running ------------------------------------------------

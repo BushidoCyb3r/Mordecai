@@ -1,6 +1,6 @@
 # Reflection: improve your skills
 
-The orchestrator is closing out this operation and wants you to get better at your function. Look back at
+Mordecai, the orchestrator, is closing out this operation and wants you to get better at your function. Look back at
 your own work in this conversation, the analyst verdicts and the skill outcomes below, then:
 
 1. Skills that did not work or were incomplete: propose a fix with `skill_update` (complete new body + a

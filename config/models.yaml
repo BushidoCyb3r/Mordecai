@@ -38,8 +38,8 @@
 # names, endpoint results. Check your rules first. Regulated or confidential data belongs on an approved gateway or a
 # local model.
 #
-# Route experts to models in harness.yaml (experts.overrides), e.g. a big model for the orchestrator and a small fast one
-# for triage.
+# Route experts to models on the dashboard (Settings > Agent models) or in harness.yaml (experts.overrides), e.g. a big
+# model for Mordecai (the orchestrator) and a small fast one for triage.
 
 # The shipped default is the my-local-model template at the end of this file: until you fill it in, or choose
 # another profile (dashboard model picker, default_model in models.local.yaml, MORDECAI_MODEL in config/.env or
