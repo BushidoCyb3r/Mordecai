@@ -1412,7 +1412,7 @@ unless you ask, one at a time:
 .venv/bin/mordecai local-tools fetch hayabusa     # or chainsaw, ez-tools
 .venv/bin/mordecai local-tools setup              # or be asked about each one (Enter means no)
 ```
-- **Pinned.** `config/local-tools.yaml` pins each download to a version and SHA-256 (hayabusa 4.5.0, chainsaw 2.18.0,
+- **Pinned.** `config/local-tools.yaml` pins each download to a version and SHA-256 (hayabusa 4.5.1, chainsaw 2.18.1,
   the EZ tools as published on 2026-11-27). A file that differs is refused and nothing is installed. A set's program
   must be a Linux program for this machine (x86-64 or ARM64), and it is the only file made executable.
 - **Used where nothing else is named.** They land in `data/tools/`, and the harness uses them where

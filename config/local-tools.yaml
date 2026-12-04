@@ -32,13 +32,13 @@ python: [volatility, capa, floss, sigma]   # scripts/install.sh --forensics inst
 sets:
   hayabusa:
     what: Hayabusa - Windows event log (EVTX) timelines with its own Sigma-based rules - local_evtx_hunt
-    version: 4.5.0
+    version: 4.5.1
     url:
       x86_64: https://github.com/Yamato-Security/hayabusa/releases/download/v{version}/hayabusa-{version}-lin-x64-gnu.zip
       aarch64: https://github.com/Yamato-Security/hayabusa/releases/download/v{version}/hayabusa-{version}-lin-aarch64-gnu.zip
     sha256:
-      x86_64: 2921fc3c9d9a0150f07f7b0ed8a570c20dfc5e46a0d19f661550d8fc8bb77902
-      aarch64: 9a4933bfd9a0b8e5b10863bb6141938415b305f0c5e19d8fbb1d8061bb96f728
+      x86_64: ea4db143dd51320fb9a0a9344a42305755d15a264cc2167e4c2adf6fe0f38297
+      aarch64: 9bb5583f3c1d3e6239bd6b645e1f1e6ebbaf629af1512933c032186e6cec5b22
     dest: tools/hayabusa
     bin: hayabusa-{version}-lin-*-gnu   # its rules/ and config/ folders stay next to it, where it looks for them
     size: about 18 MB
@@ -46,13 +46,13 @@ sets:
     default: false
   chainsaw:
     what: Chainsaw - Windows event log (EVTX) hunting with the Sigma rules in data/rules/sigma - local_evtx_hunt
-    version: 2.18.0
+    version: 2.18.1
     url:
       x86_64: https://github.com/WithSecureOpenSource/chainsaw/releases/download/v{version}/chainsaw_x86_64-unknown-linux-gnu.tar.gz
       aarch64: https://github.com/WithSecureOpenSource/chainsaw/releases/download/v{version}/chainsaw_aarch64-unknown-linux-gnu.tar.gz
     sha256:
-      x86_64: 66dcbe261fac77d342f51a97a33f718e6bb485232c29248e590d88f2db0718e6
-      aarch64: 3ef99e8665fef505277e5a385b9ccab1bca56a4e7f392f60874d57b861a2a25b
+      x86_64: 903c993dcf43455992863437b0215e6d79a7746d6a362c50401ed3373073f901
+      aarch64: 207b2c2f1533b04f84c5ab337e5bc9c00527be21635106e747e9191f9772a6d0
     strip: chainsaw
     dest: tools/chainsaw
     bin: chainsaw            # with mappings/sigma-event-logs-all.yml, used as forensics.binaries.chainsaw_mapping
