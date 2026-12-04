@@ -1,0 +1,14 @@
+# Dependabot (GitHub's dependency watcher) looks for new releases weekly and opens a pull request for each; the tests
+# workflow runs on it. Treat those pull requests as notices: redo the bump as your own commit (the history keeps one
+# author), then close Dependabot's.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    versioning-strategy: increase-if-necessary   # only a release outside pyproject.toml's ranges (a new major version)
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

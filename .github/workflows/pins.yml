@@ -1,0 +1,39 @@
+# Weekly: are the optional local tools' pins (config/local-tools.yaml) still the newest upstream? Opens an issue when
+# one is behind. Runs only here on GitHub; nothing is downloaded where Mordecai runs.
+name: pins
+on:
+  schedule:
+    - cron: "37 6 * * 1"   # Mondays 06:37 UTC
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+jobs:
+  pins:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e .
+      - name: Compare the pins with upstream
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          rc=0; python scripts/check_pins.py > pins.md || rc=$?
+          cat pins.md
+          if [ "$rc" -eq 10 ]; then echo "behind=1" >> "$GITHUB_OUTPUT"; elif [ "$rc" -ne 0 ]; then exit "$rc"; fi
+      - name: Open an issue, unless one is open already
+        if: steps.check.outputs.behind == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Local tool pins are behind upstream"
+          if [ -z "$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[].number')" ]; then
+            gh issue create --title "$title" --body-file pins.md
+          fi

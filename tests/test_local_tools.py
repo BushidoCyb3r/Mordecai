@@ -5,6 +5,7 @@ a Linux program for this machine. No test touches the network: sources are local
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import os
@@ -14,6 +15,7 @@ import sys
 import tarfile
 from pathlib import Path
 
+import httpx
 import pytest
 import yaml
 
@@ -192,3 +194,30 @@ def test_hayabusa_4_and_older_each_get_their_own_command(tmp_path, monkeypatch, 
     asyncio.run(f.evtx_hunt(str(tmp_path / "evidence/Security.evtx")))
     args = log.read_text().split()
     assert args[0] == cmd and ("-q" in args) == quiet and {"-f", "-o", "-m", "-w", "-U"} <= set(args)
+
+
+def test_the_pin_check_names_what_moved_upstream_and_sends_the_token_to_github_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "t0ken")
+    seen = []
+
+    def upstream(request):
+        seen.append((request.url.host, request.headers.get("authorization")))
+        if request.url.path == "/repos/o/new/releases/latest":
+            return httpx.Response(200, json={"tag_name": "v2.0.0"})
+        if request.url.path == "/repos/o/same/releases/latest":
+            return httpx.Response(200, json={"tag_name": "v1.0.0"})
+        return httpx.Response(200, content=b"same" if request.url.path == "/same.zip" else b"changed")
+
+    same = hashlib.sha256(b"same").hexdigest()
+    sets = {"behind": {"version": "1.0.0", "url": {"x86_64": "https://github.com/o/new/releases/download/v{version}/a.zip"}},
+            "current": {"version": "1.0.0", "url": "https://github.com/o/same/releases/download/v{version}/a.zip"},
+            "elsewhere": {"version": "1.0.0", "url": "https://example.org/{version}/a.zip"},
+            "files": {"files": [{"url": "https://dl.example/same.zip", "sha256": same},
+                                {"url": "https://dl.example/moved.zip", "sha256": same}]}}
+    out = rulesets.outdated(sets, httpx.MockTransport(upstream))
+    assert out == ["behind: pinned 1.0.0, latest release 2.0.0 (github.com/o/new/releases)",
+                   "elsewhere: not checked (its url is not a GitHub release)",
+                   f"files: https://dl.example/moved.zip changed upstream (sha256 now {hashlib.sha256(b'changed').hexdigest()})"]
+    assert all((auth is not None) == (host == "api.github.com") for host, auth in seen)
+    shipped = localtools.catalog(ROOT / "config")["sets"]  # every shipped pin is one the check can follow
+    assert all(any(rulesets.GITHUB_RELEASE.match(u) for u in s["url"].values()) for s in shipped.values() if s.get("version"))

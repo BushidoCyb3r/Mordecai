@@ -165,7 +165,8 @@ only if their packages are in the wheelhouse. The forensic programs themselves (
 from your own approved sources (section 8). Scanners that update themselves (nuclei, trivy, grype, wpscan) need their
 offline options: the vuln_assessor is told where the local nuclei templates are (`nuclei -duc -t <folder>`).
 
-**Updating:** `git pull`, then `./scripts/install.sh` again: it reinstalls the package and leaves your settings,
+**Updating:** `mordecai --version` shows the version you run; the newest is on the
+[releases page](https://github.com/BushidoCyb3r/Mordecai/releases). `git pull`, then `./scripts/install.sh` again: it reinstalls the package and leaves your settings,
 account and data alone. Stop and start the dashboard afterwards. Your `config/policy.local.yaml` is a copy made at
 install time, so it does not get rules that later versions add to `policy.yaml`: `doctor` and every start list any it
 is missing. Copy them across in the same place (the first matching rule wins), or write your own rule for each.
@@ -1442,7 +1443,7 @@ its symbol table added by hand. Make it on a connected host with Volatility's PD
 keeping the pack's folder layout. `local_evtx_hunt` uses hayabusa, with its own rules, when it is installed; chainsaw
 also needs its Sigma mapping file: set `forensics.binaries.chainsaw_mapping: /path/to/sigma-event-logs-all.yml`. `mordecai rules status` shows what is installed, `mordecai rules
 setup` asks about what is missing, and `doctor` lists both. To update a set, fetch it again (or import a newer
-bundle); it is replaced whole. Your own rule folders win when you set them:
+bundle); it is replaced whole. `rules status` and `doctor` name the sets older than their `refresh_days` (config/rules.yaml). Your own rule folders win when you set them:
 ```
 YARA_RULES=/opt/rules/yara              # default: data/rules/yara when fetched
 SIGMA_RULES=/opt/rules/sigma            # default: data/rules/sigma

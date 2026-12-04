@@ -736,7 +736,8 @@ mordecai/
   web/              dashboard (Starlette app + self-contained single-page UI, sign-in page, logo)
   experts/ prompts/ playbooks/ builtin_skills/
 config/             harness.yaml, models.yaml, policy.yaml, rules.yaml, local-tools.yaml, env.example (your copies: .env, *.local.yaml, secrets/)
-scripts/            install.sh, start.sh, stop.sh, velociraptor_setup.sh (runs on the Velociraptor server)
+scripts/            install.sh, start.sh, stop.sh, velociraptor_setup.sh (runs on the Velociraptor server), check_pins.py
+.github/            the tests and pin-check workflows, Dependabot (see Staying current)
 tests/              end-to-end (real MCP subprocess, scripted model) + unit tests
 ```
 
@@ -758,6 +759,24 @@ write commands, invisible bidi characters in source, FIPS-mode hashing, XML enti
 collecting agent-written code.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md): privately, through GitHub, never in a public issue.
+
+## Staying current
+
+- **Your version:** `mordecai --version`. Releases are tagged `v<version>` on the
+  [releases page](https://github.com/BushidoCyb3r/Mordecai/releases); SETUP.md section 0 (*Updating*) says how to update.
+- **Tests on GitHub** (`.github/workflows/tests.yml`): on every pull request and push to main, and weekly against the
+  newest dependency releases `pyproject.toml` allows, so a release that breaks a fresh install shows up there first.
+- **Dependabot** (`.github/dependabot.yml`): a weekly look for new major versions of the dependencies and new
+  releases of the GitHub Actions used. Its pull requests are notices: redo the bump as your own commit, then close it.
+- **Local tool pins** (`.github/workflows/pins.yml`, `scripts/check_pins.py`): weekly, hayabusa, chainsaw and the EZ
+  tools are compared with upstream on GitHub's machines, and an issue opens when a pin is behind. Nothing is
+  downloaded where Mordecai runs.
+- **Rules and reference data on a host:** `mordecai rules status` and `doctor` name the sets older than their
+  `refresh_days` in `config/rules.yaml` (ATT&CK 90 days; YARA, Sigma, nuclei templates 30). Fetch them again or
+  import a newer bundle. This compares dates only: nothing is looked up on the network.
+- **Making a release:** bump `__version__` in `mordecai/__init__.py` (the package version comes from there) in the
+  pull request; once it is merged, tag that commit and publish it:
+  `git tag -a v0.2.1 -m "Mordecai 0.2.1" && git push origin v0.2.1 && gh release create v0.2.1 --notes "..."`.
 
 ## Known limits / next steps
 

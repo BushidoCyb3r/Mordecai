@@ -227,6 +227,8 @@ def _print_status(h) -> None:
     missing = [n for n in sets if n not in have]
     print(f"  rules (on this host, nothing fetched at run time): {', '.join(have) or 'none'}"
           + (f" {C['y']}- missing: {', '.join(missing)} (mordecai rules setup){C['x']}" if missing else ""))
+    if old := rulesets.stale(data, sets):
+        print(f"  {C['y']}rules {old}{C['x']}")
     from . import localtools
     rows = localtools.status(h.cfg)
     lost = [n for n, found, _ in rows if not found]
@@ -662,6 +664,8 @@ def cmd_rules(args) -> int:
                      else "installed (not by mordecai rules)") if rulesets.installed(data, spec) else "MISSING"
             print(f"  {name:20s} {state:50s} {C['dim']}{spec.get('what', '')}{C['x']}")
         print(f"  folder: {data}")
+        if old := rulesets.stale(data, sets):
+            print(f"  {C['y']}{old}{C['x']}")
         return 0
     if args.action == "setup":
         if kind == localtools.KIND:
@@ -718,6 +722,7 @@ def _venv_on_path() -> None:
 def main(argv: list[str] | None = None) -> None:
     _venv_on_path()
     p = argparse.ArgumentParser(prog="mordecai", description=f"{NAME} - agentic security operations harness")
+    p.add_argument("--version", action="version", version=f"{NAME} {__version__}")
     p.add_argument("--config", help="harness.yaml (default $MORDECAI_CONFIG or ./config/harness.yaml)")
     p.add_argument("-v", "--verbose", action="store_true")
     sub = p.add_subparsers(dest="cmd", required=True)

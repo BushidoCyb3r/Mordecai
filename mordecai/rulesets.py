@@ -22,6 +22,7 @@ import io
 import json
 import os
 import platform
+import re
 import shutil
 import stat
 import sys
@@ -368,6 +369,58 @@ def bundle(data: Path, sets: dict[str, dict[str, Any]], out: Path, names: list[s
         tf.addfile(info, io.BytesIO(raw))
     return chosen, sha256_file(out)
 
+
+
+def age_days(entry: dict[str, Any], now: datetime | None = None) -> int | None:
+    """Days since a set was fetched (an imported bundle keeps the date its maker fetched it), or None if unknown."""
+    try:
+        when = datetime.fromisoformat(str(entry.get("fetched") or entry.get("imported")))
+    except ValueError:
+        return None
+    return ((now or datetime.now(timezone.utc)) - when).days
+
+
+def stale(data: Path, sets: dict[str, dict[str, Any]]) -> str:
+    """A note naming the installed sets older than their `refresh_days` (config/rules.yaml), or "". Dates only: nothing
+    is looked up on the network."""
+    lk = lock(data)
+    old = {n: d for n, s in sets.items() if s.get("refresh_days") and n in lk
+           and (d := age_days(lk[n])) is not None and d > int(s["refresh_days"])}
+    return (f"older than their refresh_days: {', '.join(f'{n} ({d} days)' for n, d in old.items())} - "
+            f"mordecai rules fetch {' '.join(old)} (air-gapped: import a newer bundle)") if old else ""
+
+
+GITHUB_RELEASE = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/releases/download/v?\{version\}/")
+
+
+def outdated(sets: dict[str, dict[str, Any]], transport: Any = None) -> list[str]:
+    """One line for each pinned set that has moved upstream (empty: every pin is current). A versioned set on GitHub
+    releases: its latest release. One without a version (the EZ tools' links): each file is downloaded into a temporary
+    folder and its SHA-256 compared with the pin - nothing is installed. For a connected maintenance host or CI
+    (scripts/check_pins.py), never the harness at run time."""
+    token = os.environ.get("GITHUB_TOKEN")  # sent to the GitHub API only: more lookups an hour
+    out: list[str] = []
+    with httpx.Client(transport=transport, timeout=60, follow_redirects=True) as http:
+        for name, spec in sets.items():
+            if spec.get("version"):
+                urls = spec["url"].values() if isinstance(spec["url"], dict) else [spec["url"]]
+                repo = next((m[1] for u in urls if (m := GITHUB_RELEASE.match(str(u)))), None)
+                if not repo:
+                    out.append(f"{name}: not checked (its url is not a GitHub release)")
+                    continue
+                r = http.get(f"https://api.github.com/repos/{repo}/releases/latest",
+                             headers={"Authorization": f"Bearer {token}"} if token else {})
+                r.raise_for_status()
+                if (latest := str(r.json()["tag_name"]).removeprefix("v")) != str(spec["version"]):
+                    out.append(f"{name}: pinned {spec['version']}, latest release {latest} (github.com/{repo}/releases)")
+                continue
+            for item in _items(spec):
+                url, want = _url(item), str(_for_machine(item.get("sha256") or "", "pinned sha256")).lower()
+                with tempfile.TemporaryDirectory() as tmp:
+                    _download(url, Path(tmp) / "f", transport)
+                    if (sha := sha256_file(Path(tmp) / "f")) != want:
+                        out.append(f"{name}: {url} changed upstream (sha256 now {sha})")
+    return out
 
 def import_bundle(data: Path, path: Path, sha256: str = "") -> list[str]:
     """Install the sets in a bundle made by bundle() on another host. Nothing is downloaded."""

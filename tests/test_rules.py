@@ -222,3 +222,19 @@ def test_progress_is_shown_and_ends_its_line(tmp_path):
     rulesets.fetch(tmp_path / "data", "x", {"url": str(data), "dest": "rules/x"}, out=out)
     text = out.getvalue()
     assert "x: 0 of 0 MiB" in text and "x: extracting" in text  # not a terminal: plain lines, one per step
+
+
+def test_sets_older_than_their_refresh_days_are_named_without_the_network(tmp_path):
+    data = tmp_path / "data"
+    sets = {"sigma": {"dest": "rules/sigma", "refresh_days": 30}, "yara": {"dest": "rules/yara", "refresh_days": 30},
+            "capa": {"dest": "rules/capa"}, "attack": {"dest": "attack/e.json", "refresh_days": 90}}
+    rulesets._save_lock(data, {"sigma": {"fetched": "2020-01-01T00:00:00Z"}, "yara": {"fetched": "2999-01-01T00:00:00Z"},
+                               "capa": {"fetched": "2020-01-01T00:00:00Z"},  # no refresh_days: never stale
+                               # an imported bundle: the date its maker fetched it counts, not the import
+                               "attack": {"fetched": "2020-01-01T00:00:00Z", "imported": "2999-01-01T00:00:00Z"}})
+    note = rulesets.stale(data, sets)
+    assert note.startswith("older than their refresh_days: sigma (") and "attack (" in note
+    assert "yara" not in note and "capa" not in note and note.endswith("mordecai rules fetch sigma attack (air-gapped: import a newer bundle)")
+    assert rulesets.stale(tmp_path / "empty", sets) == ""
+    shipped = rulesets.sources(ROOT / "config")
+    assert {n for n, s in shipped.items() if s.get("refresh_days")} == {"attack", "yara", "sigma", "nuclei-templates"}

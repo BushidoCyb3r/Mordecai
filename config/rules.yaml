@@ -17,6 +17,9 @@
 # dest: where it goes, under data/. default: the answer Enter gives in the installer.
 # timeout: seconds the whole download may take (default 1800). A download with no byte for 60 s fails sooner. On a
 # slow link raise it in config/rules.local.yaml, e.g.  sets: {volatility-windows: {timeout: 7200}}
+# refresh_days: `rules status` and `doctor` say when the copy here is older than this many days (fetch it again, or
+# import a newer bundle). Sets without it never go stale: the capa rules follow the installed capa, and the symbol
+# packs do not change.
 # Site changes (a mirror, a set of your own, enabled: false) go in config/rules.local.yaml, same shape, merged by name.
 sets:
   attack:
@@ -27,6 +30,7 @@ sets:
     check: attack
     size: about 55 MB
     license: MITRE ATT&CK terms of use
+    refresh_days: 90
     default: true
   yara:
     what: YARA rules (YARA Forge core package) - local_yara_scan
@@ -34,6 +38,7 @@ sets:
     dest: rules/yara
     size: a few MB
     license: each rule keeps its upstream license (listed in the package)
+    refresh_days: 30
     default: true
   sigma:
     what: Sigma rules (SigmaHQ core package) - local_evtx_hunt (chainsaw), Sigma conversion and back-tests
@@ -41,6 +46,7 @@ sets:
     dest: rules/sigma
     size: a few MB
     license: Detection Rule License 1.1
+    refresh_days: 30
     default: true
   capa:
     what: capa rules matching the installed capa (pip flare-capa; the standalone capa binary has its own) - local_capa.
@@ -84,4 +90,5 @@ sets:
     dest: rules/nuclei-templates
     size: about 50 MB
     license: MIT
+    refresh_days: 30
     default: false

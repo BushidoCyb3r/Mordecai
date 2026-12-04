@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mordecai"
-version = "0.2.0"
+dynamic = ["version"]   # from mordecai/__init__.py: bump it there only
 description = "Mordecai - agentic harness for Defensive Security Operations (hunt, triage, forensics, response) with MCP connectors, policy enforcement, multi-agent experts and learning memory."
 requires-python = ">=3.11"
 license = "Apache-2.0"
@@ -49,6 +49,9 @@ Security = "https://github.com/BushidoCyb3r/Mordecai/security/policy"
 
 [project.scripts]
 mordecai = "mordecai.cli:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "mordecai.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["mordecai*"]
