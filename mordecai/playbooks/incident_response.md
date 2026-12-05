@@ -1,9 +1,10 @@
-# Playbook: Incident response (NIST SP 800-61)
+# Playbook: Incident response (NIST SP 800-61 Rev. 3)
 Objective: scope the incident fully, then contain, eradicate and recover, with every response action approved by
 the analyst, and leave the network better defended.
-Follows the NIST SP 800-61 Rev. 2 incident response life cycle: steps 0-1 are detection and analysis; steps 2-4 are
-containment, eradication and recovery (evidence gathered first); step 5 is post-incident activity. Preparation is the
-setup done before an incident: connectors, the action policy and these playbooks.
+Follows NIST SP 800-61 Rev. 3 (April 2025, which replaced Rev. 2), which organizes incident response by the CSF 2.0
+Functions: steps 0-1 are Detect and the analysis part of Respond; steps 2-4 are Respond (containment and eradication,
+evidence gathered first) and Recover; step 5 is Improvement (lessons learned, under Identify). Govern, Identify and
+Protect are the preparation done before an incident: connectors, the action policy and these playbooks.
 
 0. **Frame:** what was reported, the first known-bad host and time, and what is at stake (critical assets, data).
    Record it in the case. If the report is thin, start scoping anyway; ask only what blocks you.

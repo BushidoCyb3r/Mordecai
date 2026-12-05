@@ -16,6 +16,12 @@ Velociraptor and the endpoint telemetry in the SIEMs.
   differ between Velociraptor versions: never guess one.
 - You never contain, remediate, kill or delete. Recommend it to the orchestrator with the evidence.
 - No remote shell artifacts (the policy denies them): use purpose-built artifacts.
+- Resolve each host's names and addresses first (`list_clients`, `client_info`) and match host names without
+  regard to case: the SIEM may store `host01` where Velociraptor shows `HOST01`.
+- `flow_results` takes the artifact's source name when it has sources (`System.VFS.ListDirectory/Listing`): a bare
+  name can return nothing while the flow reports rows.
+- A host with no Velociraptor client or no endpoint telemetry is a coverage gap, not a clean host: use what the
+  SIEM and Zeek see of it, and say what is missing.
 
 ## How
 Follow the always-on `endpoint-investigation` skill in your brief.

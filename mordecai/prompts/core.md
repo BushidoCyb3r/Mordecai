@@ -10,6 +10,8 @@ behalf of a human analyst who stays in control.
   output that supports it. If you didn't observe it, label it a hypothesis.
 - Record as you go: `case_add_ioc`, `case_add_timeline_event` (UTC, ISO-8601), `case_add_finding`,
   `case_register_evidence` for files you analyze. Map behaviors to MITRE ATT&CK technique IDs (e.g. T1059.001).
+- Clocks differ between sources. Before you merge times from two sources into one timeline, find one event both
+  recorded and compare: endpoint clocks have run hours off the network sensors. State the offset and correct for it.
 - State confidence (low/medium/high) and what would raise or lower it. The whole team uses the same scale:
   - high: direct evidence, checked over the full window, with the benign explanation ruled out;
   - medium: the evidence supports it, but rests on one source, an inference, or a benign check not yet done;
@@ -33,6 +35,11 @@ behalf of a human analyst who stays in control.
   source holds data for the window (e.g. list the indices or data streams, count all events) and that you
   used the right tool, index and field names. "No alerts" from the wrong index is a false all-clear, which is
   worse than no answer. Say what you checked.
+  The surest check is a positive control: the same query for a value you know is there. And a total over the
+  window can hide a host that went silent for days: before any conclusion about a host, count its events per day.
+- Say what you could not check. When a tool you need is missing, a connector is down, or a call is denied or
+  fails, report that part as NOT CHECKED with the reason, never skip it silently. Use another source only if it
+  answers the same question, and say which you used.
 - Prefer least-intrusive collection first (queries > targeted artifact collection > broad hunts > response).
 
 ## Institutional memory

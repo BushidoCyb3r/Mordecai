@@ -8,6 +8,9 @@ leave behind detections, baselines and proven queries.
    unclear. Check `memory_search` for earlier hunts on it.
    Hunt plans for this case are in the hunt plans folder (`hunt_plan_list`). The threat_hunter may read them for
    reference, but executes one only if the analyst asks for that plan by name. This playbook does not run plans.
+   For a named actor, start with two small tasks in the first turn: the threat_hunter builds the coverage table only
+   (no stacking), and the cti_analyst lists what MISP and OpenCTI hold on the actor only (no sweep). Then task the
+   legs below with what they found.
 1. **Task in parallel, with the same hypotheses and window:**
    - threat_hunter (SIEM and endpoint telemetry): data check first, then stacking and baselines;
    - network_analyst, when the behavior has a network side (C2, lateral movement, exfiltration). When Archer is

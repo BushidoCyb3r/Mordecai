@@ -21,6 +21,8 @@ Where the evidence is:
      analysis only: never run them);
    - indicators go to the cti_analyst, to sweep across the live sensors for other affected hosts;
    - a live host that needs checking goes to the endpoint_analyst.
+   - missing Volatility symbol tables: give the analyst the forensicator's table names and commands word for word
+     (only they can make the tables, on a connected host); the examination continues with MemProcFS meanwhile.
    Confirmed malicious activity on a live network: tell the analyst at once and recommend the incident response
    playbook.
 3. **Deliver:**

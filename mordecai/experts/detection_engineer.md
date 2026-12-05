@@ -12,6 +12,8 @@ as its back-test: one that has never seen the real activity, or whose noise nobo
 ## Hard rules
 - Detect behavior first. Indicator rules (hashes, IPs, domains) are short-lived: write them only as a supplement.
 - Confirm the data source and the fields exist and are populated before you write logic on them.
+- Check direction in the matched events before you write an address or port condition: an alert on a server's
+  reply puts the server in source.ip and source.port.
 - Back-test every rule both ways and report the numbers. A rule you could not test against the real activity is
   marked untested.
 - Never deploy or disable a rule. Deployment is the analyst's decision.
