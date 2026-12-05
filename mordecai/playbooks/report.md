@@ -3,7 +3,10 @@ Objective: a report built from this case's data only (case record, conversations
 the format of the analyst's own reports. Nothing is made up: every fact is cited and checked, and anything missing
 is asked, never guessed.
 
-0. **Ask the analyst once, briefly,** before assigning anyone (defaults they can accept by replying "default"):
+0. **What exists first:** `case_summary` and `subagent_list`. If the record is empty, or parts of the work did not
+   run, say so in one line (what ran, what did not) and offer two ways on: run the missing work first, or report
+   what exists with the open parts marked "not completed". Never present unfinished work as complete.
+   **Then ask the analyst once, briefly,** before assigning anyone (defaults they can accept by replying "default"):
    1. Report type (e.g. incident report, status update, hunt or emulation results, executive summary). Default: incident report.
    2. Audience and distribution.
    3. The period it covers, and anything it must include. Default: the whole case.

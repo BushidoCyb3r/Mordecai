@@ -10,6 +10,8 @@ source: Mordecai built-in
 ## 0. Intake
 - `local_case_evidence`: every item, its detected type, whether it is registered. Pick the workflow from the detected
   type, not the file name.
+- A raw image's detected type (.dd, .raw, .bin, .img) is a guess from its name. Confirm memory or disk by content:
+  `local_volatility` windows.info and `local_memprocfs` work only on memory; mmls finds partitions only on disk.
 - `case_register_evidence` for each item you will examine, before analysis.
 - `local_tools_inventory` once: which tools are installed. If a workflow's tool is missing, say so and use the next
   best one.
@@ -17,13 +19,18 @@ source: Mordecai built-in
 
 ## 1. Memory (Volatility 3 and MemProcFS side by side)
 - `local_volatility` windows.info (OS build), then `local_memprocfs` summary.
+  If Volatility answers "Tell the analyst" (a symbol table is missing), put the table names and the commands in
+  key_facts, do not try other Windows plugins (they fail the same way), and carry on with MemProcFS: summary,
+  processes, netstat and findevil work without Volatility's tables; list /sys/ for OS, build, host name and capture time.
 - Processes: windows.pslist and windows.psscan (in psscan but not pslist = unlinked or exited), windows.pstree,
   windows.cmdline. Look for wrong parents, wrong paths, duplicate system processes, odd start times.
 - Network: windows.netscan; tie each connection to its process.
-- Injection: windows.malfind (private executable memory; an MZ header in it is strong), windows.ldrmodules (DLLs
-  missing from the loader lists), `local_memprocfs` findevil.
+- Injection: windows.malware.malfind (private executable memory; an MZ header in it is strong),
+  windows.malware.ldrmodules (DLLs missing from the loader lists), windows.malware.hollowprocesses,
+  `local_memprocfs` findevil. Not the deprecated windows.malfind / windows.ldrmodules.
 - Services and autoruns: windows.svcscan; Run keys with windows.registry.printkey.
 - For the processes of interest: windows.dlllist, windows.handles.
+- Several processes in one run: `plugin_args` ["--pid", "1234", "5678"]. Repeating --pid=... keeps only the last.
 - Linux images: linux.pslist, linux.pstree, linux.bash, linux.sockstat (plugin names vary by version: list them if
   one fails).
 - Dump a process or region only to hand it to the malware_analyst.
@@ -56,6 +63,7 @@ installed apps, accounts, locations, browser history.
   presence only on Windows 10 and later; its time is the file's modification time. BAM and UserAssist: execution by a
   user. LNK and jump lists: the file or folder was opened. A $SI modified time can be forged; $FN times are harder to
   change.
+- dlllist LoadTime is unreliable for 32-bit (WOW64) processes: impossible dates appear.
 - One artifact is a lead; two independent artifacts agreeing is a finding.
 
 ## 6. Write the findings

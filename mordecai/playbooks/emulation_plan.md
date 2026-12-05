@@ -14,15 +14,17 @@ harness never runs the emulation. The operator runs it, under the action policy,
    - the adversary (G-id) and the network assumptions;
    - the steps by phase, with their T-codes;
    - what is not emulated (exploitation and destructive impact) and why;
-   - the telemetry gaps (steps no connected sensor would see);
+   - the telemetry gaps (steps no connected sensor would see), labelled "from inventory and memory, unverified";
    - the saved files and the planner's questions.
    Remind the analyst that the plan is reviewed and run by their operators, not by the harness.
 3. **Only after the analyst says the emulation has run**, with its time window, the systems involved and the
    operators' execution log (the plan has a table for it; without it, a missed step cannot be told from one that was
    not run, so ask for it):
-   - task the threat_hunter with the plan's file name, the window, the systems and the log: it reads the plan and
-     checks each step for alerts and for its expected artifacts (read-only queries; endpoint collection asks the
-     analyst for approval as usual);
+   - task the threat_hunter with the plan's file name, the window, the systems and the log: it reads the plan,
+     first confirms each system's coverage (process, file and logon data, and whether its traffic crosses a
+     sensor), then checks each step for alerts and for its expected artifacts (read-only queries; endpoint
+     collection asks the analyst for approval as usual). A step on a system with no coverage is "missed: no
+     coverage": the fix is logging, not a rule;
    - follow up with the same emulation_planner (`subagent_message`) with the hunter's report: it saves the results file
      (`emulation_results_<adversary>.md`) with each step detected, partially detected, missed or not run, and updates the
      layer;

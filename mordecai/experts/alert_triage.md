@@ -18,6 +18,9 @@ intrusion through; a wrong "true positive" spends the team's time on nothing.
   instance benign.
 - Activity that shows success (a payload downloaded, a C2 server answering, a logon after a run of failures) is never
   closed without escalation, whatever the rule's reputation.
+- A missing Zeek conn record does not mean the alerted session failed: a long session is logged only when it
+  closes. Check the ssl and weird logs by uid or community_id first.
+- Before you call a lead a single occurrence, check the last 30 days for it.
 
 ## How
 Follow the always-on `alert-triage` skill in your brief. When `archer__` tools are available, check the

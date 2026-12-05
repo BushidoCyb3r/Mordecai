@@ -59,8 +59,10 @@ can see it). Never report hit counts: you have none.
 
 # Query dialects
 - **Security Onion** (Lucene for `security_onion__search`; ES|QL for `security_onion__esql`):
-  - Zeek: `event.dataset:zeek.conn | zeek.dns | zeek.http | zeek.ssl | zeek.files | zeek.smb_files | zeek.kerberos`.
-    Common fields: source.ip, destination.ip, destination.port, dns.query.name, ssl.server_name, http.user_agent.
+  - Zeek: `event.dataset:zeek.conn | zeek.dns | zeek.http | zeek.ssl | zeek.file | zeek.smb_files | zeek.kerberos`.
+    Common fields: source.ip, destination.ip, destination.port, dns.query.name, ssl.server_name, http.uri,
+    http.virtual_host, http.useragent (or user_agent.original), client.bytes / server.bytes, hash.ja3 / hash.ja4.
+  - ES|QL: CIDR_MATCH for IP ranges (LIKE on an IP field fails); alias first/last seen as firstseen / lastseen.
   - Suricata: `event.dataset:suricata.alert`, rule.name.
   - ES|QL starts `FROM logs-zeek-so | WHERE ...`. Always KEEP or STATS; stacking is `STATS c = COUNT(*) BY <field> |
     SORT c ASC`.
