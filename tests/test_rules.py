@@ -115,6 +115,7 @@ def test_fetched_rule_folders_are_used_when_none_is_configured(tmp_path):
     assert cfg.forensics["yara_rules_dir"] == str(tmp_path / "data/rules/yara")
     assert cfg.forensics["volatility_symbols_dir"] == str(tmp_path / "data/rules/volatility-symbols")
     assert cfg.forensics["sigma_rules_dir"] == ""  # not fetched, not configured
+    assert cfg.forensics["volatility_local_symbols_dir"] == str(tmp_path / "data/volatility-symbols-local")
 
 
 def test_volatility_reads_local_symbols_and_never_goes_online(tmp_path, monkeypatch):
@@ -132,6 +133,27 @@ def test_volatility_reads_local_symbols_and_never_goes_online(tmp_path, monkeypa
     args = out.split("\n", 1)[1].split()
     assert "--offline" in args and args[args.index("-s") + 1] == str(tmp_path / "symbols")
 
+
+
+def test_volatility_names_the_missing_windows_symbol_tables(tmp_path, monkeypatch):
+    from test_hardening import _fake_bin
+
+    from mordecai.case import Case
+    from mordecai.tools.forensics import Forensics
+
+    (tmp_path / "evidence").mkdir()
+    (tmp_path / "evidence/mem.raw").write_bytes(b"x")
+    (tmp_path / "local").mkdir()
+    url = "http://msdl.microsoft.com/download/symbols/ntkrnlmp.pdb/7D91B8E878B8A42A1B9BFAB4FDC727BD1/ntkrnlmp.pdb"
+    _fake_bin(tmp_path, monkeypatch, "vol", '#!/bin/sh\n[ "$1" = -h ] && echo "  --offline" && exit 0\necho "$@"\n'
+              f'echo "OfflineException: Volatility 3 is offline: unable to access {url}" >&2\nexit 1\n')
+    f = Forensics({"volatility_symbols_dir": str(tmp_path / "packs"), "volatility_local_symbols_dir": str(tmp_path / "local")},
+                  [tmp_path / "evidence"], Case(tmp_path / "cases", "VOL-2"))
+    out = asyncio.run(f.volatility(str(tmp_path / "evidence/mem.raw"), "windows.info"))
+    args = out.split("\n")[1].split()
+    assert args[args.index("-s") + 1] == f"{tmp_path / 'local'};{tmp_path / 'packs'}"  # hand-added tables first
+    assert "Tell the analyst" in out and "-p ntkrnlmp.pdb -g 7D91B8E878B8A42A1B9BFAB4FDC727BD1" in out
+    assert f"{tmp_path / 'local'}/windows/ntkrnlmp.pdb/" in out and out.count("pdbconv") == 1
 
 # Slow, stalled and interrupted downloads: each ends that set with a reason, never a silent wait
 

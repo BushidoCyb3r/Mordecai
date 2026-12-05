@@ -303,6 +303,8 @@ def load_config(path: str | Path) -> HarnessConfig:
                         ("volatility_symbols_dir", "volatility-symbols")):
         given, fetched = str(forensics.get(key) or "").strip(), rel("../data/rules") / folder
         forensics[key] = str(rel(given)) if given else str(fetched) if fetched.is_dir() else ""
+    # Windows symbol tables the analyst adds for builds newer than the packs; `rules fetch` replaces packs, never this
+    forensics.setdefault("volatility_local_symbols_dir", str(rel("../data/volatility-symbols-local")))
     # optional programs fetched with `mordecai local-tools` (config/local-tools.yaml): used where harness.yaml names none
     data = rel("../data")
     try:

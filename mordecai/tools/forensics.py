@@ -70,6 +70,22 @@ def _vol_global_option(arg: str) -> str:
     return f"--{hit} is Volatility's own option, set by the harness or not allowed" if hit else ""
 
 
+def _missing_symbols(text: str, local_dir: str) -> str:
+    """The Windows symbol tables an offline Volatility run could not find, and how the analyst adds each one."""
+    # offline Volatility names each table it would have fetched: .../download/symbols/<name>.pdb/<GUID><age>/<name>.pdb
+    found = sorted(set(re.findall(r"download/symbols/([\w.-]+\.pdb)/([0-9A-Fa-f]{32})([0-9A-Fa-f]+)/", text)))
+    if not found:
+        return ""
+    dest = local_dir or "data/volatility-symbols-local"
+    lines = ["", "Tell the analyst: this memory image needs Windows symbol tables that are not in the local packs (the "
+             "harness never downloads at run time). On a host with internet access and Volatility 3, make each one, "
+             "copy it into the folder shown, then run the plugin again:"]
+    for name, guid, age in found:
+        lines.append(f"  {name} {guid}{age}:  python -m volatility3.framework.symbols.windows.pdbconv -p {name} "
+                     f"-g {guid}{age} -o {guid}-{age}.json   then copy it to  {dest}/windows/{name}/")
+    return "\n".join(lines)
+
+
 class PathJail:
     def __init__(self, roots: list[Path]):
         self.roots = [r.resolve() for r in roots]
@@ -132,6 +148,7 @@ class Forensics:
         self.sigma_rules_dir = cfg.get("sigma_rules_dir", "")
         self.capa_rules = cfg.get("capa_rules_dir", "")
         self.vol_symbols = cfg.get("volatility_symbols_dir", "")
+        self.vol_local = cfg.get("volatility_local_symbols_dir", "")  # tables added by hand; `rules fetch` never replaces it
         self._vol_offline: bool | None = None  # does this Volatility have --offline (2.4+)? asked once
         self._hb_dfir: bool | None = None  # does this hayabusa have dfir-timeline (4.0+)? asked once
         self.ez_dir = cfg.get("ez_tools_dir", "")
@@ -307,14 +324,16 @@ class Forensics:
         out.mkdir(parents=True, exist_ok=True)
         exe = self._which("volatility")
         # symbols come from the local packs (mordecai rules), never from the internet at run time
-        offline = ["-s", self.vol_symbols] if self.vol_symbols else []
+        dirs = ([self.vol_local] if self.vol_local and Path(self.vol_local).is_dir() else []) + \
+            ([self.vol_symbols] if self.vol_symbols else [])
+        offline = ["-s", ";".join(dirs)] if dirs else []
         if self._vol_offline is None:
             self._vol_offline = "--offline" in await self._run([exe, "-h"], timeout=120)
         offline += ["--offline"] if self._vol_offline else []
         text = await self._run([exe, "-q", *offline, "-o", str(out), "-f", str(img), plugin, *args], cwd=out)
         dest = out / "output.txt"
         dest.write_text(text)
-        return f"[saved {dest}; files the plugin writes are in {out}]\n{text}"
+        return f"[saved {dest}; files the plugin writes are in {out}]\n{text}{_missing_symbols(text, self.vol_local)}"
 
     async def pcap_stats(self, pcap: str) -> str:
         p = self.jail.check(pcap)
