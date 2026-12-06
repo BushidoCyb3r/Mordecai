@@ -12,10 +12,12 @@ says so.
 
 from __future__ import annotations
 
+import os
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from ..sigma_rules import UUID, find
 from .common import check_index
 
 MAX_RULE = 100_000
@@ -86,6 +88,10 @@ def backtest(es: Any, default_index: str, rule_yaml: str, pipelines: list[str] |
              start: str, end: str, sample: int = 3) -> dict[str, Any]:
     s, e = window(days, start, end)
     idx = check_index(index or default_index)
+    if UUID.fullmatch(rule_yaml.strip()):  # a rule on this host by its id; config.py passes the folder
+        if not (found := find(os.environ.get("MORDECAI_SIGMA_RULES", ""), rule_yaml)):
+            raise ValueError(f"no Sigma rule with id {rule_yaml.strip()} on this host (mordecai rules fetch sigma)")
+        rule_yaml = found.read_text(encoding="utf-8", errors="replace")
     rules = convert(rule_yaml, list(pipelines or []))
     results = []
     for r in rules:

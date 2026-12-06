@@ -378,7 +378,8 @@ and a Velociraptor `investigator,api` client.
 | tool | what | verified |
 |---|---|---|
 | `local_ez_tool` | Eric Zimmerman parsers to CSV (MFTECmd, PECmd, LECmd, JLECmd, AmcacheParser, AppCompatCacheParser, RECmd + batch, SBECmd, SrumECmd, EvtxECmd, RBCmd, WxTCmd, SQLECmd, bstrings) via `dotnet` or native | stand-in (.NET not on dev box) |
-| `local_sigma_convert` / `local_sigma_check` | Sigma to SPL / ES\|QL / EQL / Lucene / KQL (Sentinel, Defender) with the right pipelines | **real sigma-cli** |
+| `local_sigma_search` | Search the community Sigma rules on this host (`mordecai rules fetch sigma`) by words, ATT&CK id or log source; one rule's YAML by its id | reads `data/rules/sigma` |
+| `local_sigma_convert` / `local_sigma_check` | Sigma to SPL / ES\|QL / EQL / Lucene / KQL (Sentinel, Defender) with the right pipelines; a rule from this host by its id | **real sigma-cli** |
 | `local_memprocfs` | MemProcFS: process tree, netstat, **FindEvil**, forensic timelines, VFS browse; runs in an isolated subprocess | stand-in (no memory image) |
 | `local_capa` | capabilities mapped to ATT&CK and MBC, from parsed JSON | **real capa 10** |
 | `local_floss` | decoded, stack and tight strings | stand-in (FLOSS needs a compiler to install here) |
@@ -443,10 +444,11 @@ ambiguous.
 ## Detection engineering: back-test and coverage
 
 - **Back-test before proposing.** `sigma_backtest` (Security Onion and Elastic; needs pySigma, installed by
-  `scripts/install.sh --forensics`) takes a Sigma rule, converts it locally with pySigma and the pipelines the detection_engineer names, and runs it read-only over history: total
-  hits, hits per day, the top hosts / users / processes / parents, and samples. Run it over the window of the real
-  activity (it must catch it) and over a normal window (its noise). No hits are not called "quiet" until the field
-  names are shown to exist in that data.
+  `scripts/install.sh --forensics`) takes a Sigma rule (its YAML, or the id of a community rule on this host from
+  `local_sigma_search`), converts it locally with pySigma and the pipelines the detection_engineer names, and runs
+  it read-only over history: total hits, hits per day, the top hosts / users / processes / parents, and samples.
+  Run it over the window of the real activity (it must catch it) and over a normal window (its noise). No hits are
+  not called "quiet" until the field names are shown to exist in that data.
 - **Coverage against what was seen.** `security_onion__detection_coverage` reads Security Onion's own detection
   store: enabled Sigma rules (ATT&CK tags), Suricata rules (`mitre_technique_id` metadata) and YARA rules (ATT&CK ids
   in their meta), and says how many enabled rules carry no ATT&CK id. `security_onion__alert_techniques` lists the

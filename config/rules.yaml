@@ -41,7 +41,8 @@ sets:
     refresh_days: 30
     default: true
   sigma:
-    what: Sigma rules (SigmaHQ core package) - local_evtx_hunt (chainsaw), Sigma conversion and back-tests
+    what: Sigma rules (SigmaHQ core package) - local_evtx_hunt (chainsaw), local_sigma_search, Sigma conversion and
+      back-tests
     url: https://github.com/SigmaHQ/sigma/releases/latest/download/sigma_core.zip
     dest: rules/sigma
     size: a few MB

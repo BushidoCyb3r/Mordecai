@@ -274,6 +274,14 @@ def load_models(raw: dict[str, Any], files: list[Path]) -> tuple[dict[str, Model
     return models, default
 
 
+def _with_sigma_rules(servers: dict[str, Any], folder: str) -> dict[str, Any]:
+    """Our own connectors (module:) back-test a Sigma rule from this host by its id: tell them where the rules are."""
+    for spec in servers.values():
+        if isinstance(spec, dict) and "module" in spec:
+            spec["env"] = {**(spec.get("env") or {}), "MORDECAI_SIGMA_RULES": folder}
+    return servers
+
+
 def load_config(path: str | Path) -> HarnessConfig:
     path = Path(path).resolve()
     env_file = EnvFile(Path(os.environ.get("MORDECAI_ENV_FILE") or path.parent / ".env").expanduser().resolve())
@@ -341,7 +349,7 @@ def load_config(path: str | Path) -> HarnessConfig:
         operator=os.environ.get("MORDECAI_OPERATOR") or h.get("operator") or os.environ.get("USER", "unknown"),
         max_steps=int(h.get("max_steps", 40)),
         max_tool_result_chars=int(h.get("max_tool_result_chars", 12000)),
-        mcp_servers=raw.get("mcp_servers") or {},
+        mcp_servers=_with_sigma_rules(raw.get("mcp_servers") or {}, forensics["sigma_rules_dir"]),
         forensics=forensics,
         memory=raw.get("memory") or {},
         experts=raw.get("experts") or {},

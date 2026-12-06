@@ -192,9 +192,10 @@ def list_data_streams(pattern: str = "logs-*") -> str:
 @tool(READ)
 def sigma_backtest(rule: str, pipelines: list[str] | None = None, index: str = "", days: int = 30, start: str = "",
                    end: str = "", sample: int = 3) -> str:
-    """Back-test a Sigma rule (YAML text) against Security Onion history before proposing it. Converted locally with
-    pySigma (Lucene backend) using the processing `pipelines` you name - e.g. ["ecs_windows"] for Elastic Agent /
-    Winlogbeat Windows events, ["ecs_zeek_beats"] for Zeek; wrong pipeline = wrong field names = no hits. Returns
+    """Back-test a Sigma rule (YAML text, or a rule id from local_sigma_search) against Security Onion history
+    before proposing it. Converted locally with pySigma (Lucene backend) using the processing `pipelines` you name -
+    e.g. ["ecs_windows"] for Elastic Agent / Winlogbeat Windows events, ["ecs_zeek_beats"] for Zeek; wrong pipeline
+    = wrong field names = no hits. Returns
     the query, total hits, hits per day, the top hosts / users / processes / event codes and a few sample events.
     Run it twice: over the window where the real activity happened (start/end, ISO; it must catch it) and over a
     normal recent window (days, default 30, at most 90; its noise). Read-only. `index` defaults to all SO data (logs-*-so); Windows endpoint data

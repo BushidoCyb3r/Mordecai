@@ -87,7 +87,8 @@ can see it). Never report hit counts: you have none.
   Windows.EventLogs.EvtxHunter (IocRegex), Windows.System.TaskScheduler, Windows.System.Services,
   Windows.Persistence.PermanentWMIEvents, Windows.Sys.StartupItems, Windows.Search.FileFinder, Linux.Sys.Pslist,
   Linux.Sys.Crontab.
-- **Sigma:** a rule tagged `attack.tXXXX`, converted with `local_sigma_convert`.
+- **Sigma:** `local_sigma_search(technique=...)` lists the community rules on this host for a technique; name each
+  by its id (`local_sigma_convert` and `sigma_backtest` take the id), or write a rule tagged `attack.tXXXX`.
 
 Never invent a field, index, sourcetype or artifact name. If you could not confirm it, say so next to the query. The
 threat_hunter fixes syntax and confirms fields when it runs the queries.
