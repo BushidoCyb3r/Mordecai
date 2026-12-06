@@ -305,6 +305,57 @@ def test_sigma_backtest(monkeypatch):
         so.sigma_backtest("title: broken\ndetection: {}\n")
 
 
+def test_a_zero_names_the_fields_without_data():
+    """A rule part on a field the data never fills can never match: that zero is not a clean no-match."""
+    from mordecai.servers.sigma_backtest import fields_without_data, query_fields
+    assert query_fields(r"(process.executable.caseless:*\\certutil.exe OR process.pe.original_file_name:CertUtil.exe)"
+                        r" AND (NOT process.command_line:(*\-decode\ * OR *\/decode\:x*))") == [
+        "process.executable.caseless", "process.pe.original_file_name", "process.command_line"]
+    assert query_fields(r"url.original:/https?:\/\/[0-9.]+:8080\/.*/ AND NOT _exists_:user.name") == ["url.original"]
+    assert query_fields(r"file.path:C\:\\Windows\\* AND winlog.event_data.Some\ Name:x") == [
+        "file.path", "winlog.event_data.Some Name"]
+
+    class ES:
+        time_field = "@timestamp"
+
+        def __init__(self):
+            self.seen = []
+
+        def req(self, method, path, body, params=None):
+            self.seen.append((path, body))
+            field = body["query"]["bool"]["filter"][0]["exists"]["field"]
+            return {"hits": {"total": {"value": 0 if field == "user_agent.original" else 1}}}
+
+    es = ES()
+    assert fields_without_data(es, "logs-zeek-*", ["url.original", "user_agent.original"], "s", "e") == [
+        "user_agent.original"]
+    path, body = es.seen[-1]
+    assert path == "/logs-zeek-*/_search" and body["size"] == 0 and body["terminate_after"] == 1
+    assert body["query"]["bool"]["filter"][1] == {"range": {"@timestamp": {"gte": "s", "lte": "e"}}}
+
+
+def test_sigma_backtest_flags_a_zero_on_fields_without_data(monkeypatch):
+    pytest.importorskip("sigma.backends.elasticsearch")
+    so = load(monkeypatch, "security_onion", {"SO_URL": "https://so.invalid:9200", "SO_API_KEY": "k3y"})
+    rule = ("title: curl from bash\nid: 0f6c2c55-9a43-4f1e-8d7b-3b2e1c4d5a66\nlevel: low\n"
+            "logsource: {product: linux, category: process_creation}\ndetection:\n  sel:\n"
+            "    process.executable|endswith: /curl\n    process.parent.name: bash\n  condition: sel\n")
+    has = {"process.executable": 1, "process.parent.name": 0}
+
+    def handler(method, path, body):
+        if "terminate_after" in body:  # the field check
+            return httpx.Response(200, json={"hits": {"total": {
+                "value": has[body["query"]["bool"]["filter"][0]["exists"]["field"]]}, "hits": []}})
+        return httpx.Response(200, json={"hits": {"total": {"value": 0}, "hits": []}})
+
+    mock(so, "https://so.invalid:9200", handler, [])
+    r = json.loads(so.sigma_backtest(rule, [], "logs-x", days=7))["rules"][0]
+    assert r["fields_without_data"] == ["process.parent.name"] and "not a clean no-match" in r["hint"]
+    has["process.parent.name"] = 1
+    r = json.loads(so.sigma_backtest(rule, [], "logs-x", days=7))["rules"][0]
+    assert r["fields_without_data"] == [] and "every field the query uses has data" in r["hint"]
+
+
 def test_search_timeout_is_enforced_by_the_cluster(monkeypatch):
     """Every _search carries the cluster-side limit (an agent's own body cannot raise it), and a search that hit it
     is an error, never partial counts read as facts."""

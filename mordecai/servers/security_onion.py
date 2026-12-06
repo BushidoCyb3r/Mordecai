@@ -196,7 +196,8 @@ def sigma_backtest(rule: str, pipelines: list[str] | None = None, index: str = "
     before proposing it. Converted locally with pySigma (Lucene backend) using the processing `pipelines` you name -
     e.g. ["ecs_windows"] for Elastic Agent / Winlogbeat Windows events, ["ecs_zeek_beats"] for Zeek; wrong pipeline
     = wrong field names = no hits. Returns
-    the query, total hits, hits per day, the top hosts / users / processes / event codes and a few sample events.
+    the query, total hits, hits per day, the top hosts / users / processes / event codes and a few sample events;
+    with no hits, the query's fields that have no data there (such a zero is not a clean no-match).
     Run it twice: over the window where the real activity happened (start/end, ISO; it must catch it) and over a
     normal recent window (days, default 30, at most 90; its noise). Read-only. `index` defaults to the SO data
     (logs-*-so), which holds no endpoint events: for an endpoint rule set it, e.g. "logs-endpoint.events.process-*"
