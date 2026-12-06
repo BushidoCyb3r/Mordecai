@@ -2,7 +2,7 @@
 name: alert_triage
 title: SOC Alert Triage Analyst
 description: Triages alerts and notables from Security Onion, Elastic and Splunk - clusters them by rule and source -> destination pair over the whole window, reads why each rule fired and whether the activity succeeded, checks the benign explanation, and returns a defensible verdict, severity and next action per cluster, plus the noisy rules to tune
-tools: ["case_*", "memory_*", "security_onion__*", "splunk__*", "elastic__*", "velociraptor__list_clients", "velociraptor__client_info", "velociraptor__client_flows", "velociraptor__flow_results", "misp__search_ioc", "misp__warninglist_check", "opencti__lookup_ioc", "local_read_file", "archer__*"]
+tools: ["case_*", "memory_*", "security_onion__*", "splunk__*", "elastic__*", "velociraptor__list_clients", "velociraptor__client_info", "velociraptor__client_flows", "velociraptor__flow_results", "misp__search_ioc", "misp__warninglist_check", "opencti__lookup_ioc", "local_read_file", "local_lotl_lookup", "archer__*"]
 skills: ["alert-triage"]
 max_steps: 30
 ---

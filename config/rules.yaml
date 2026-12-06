@@ -58,6 +58,36 @@ sets:
     size: a few MB
     license: Apache-2.0
     default: true
+  lolbas:
+    what: LOLBAS - Windows binaries, scripts and libraries attackers abuse (local_lotl_lookup)
+    url: https://lolbas-project.github.io/api/lolbas.json
+    format: file
+    check: lotl
+    dest: rules/lotl/lolbas.json
+    size: under 1 MB
+    license: GPL-3.0
+    refresh_days: 30
+    default: true
+  gtfobins:
+    what: GTFOBins - Linux and other Unix binaries attackers abuse (local_lotl_lookup)
+    url: https://gtfobins.github.io/api.json
+    format: file
+    check: lotl
+    dest: rules/lotl/gtfobins.json
+    size: under 1 MB
+    license: GPL-3.0
+    refresh_days: 30
+    default: true
+  loobins:
+    what: LOOBins - macOS binaries attackers abuse (local_lotl_lookup)
+    url: https://www.loobins.io/loobins.json
+    format: file
+    check: lotl
+    dest: rules/lotl/loobins.json
+    size: under 1 MB
+    license: GPL-3.0
+    refresh_days: 30
+    default: true
   volatility-windows:
     what: Volatility 3 Windows symbol tables - memory analysis without fetching symbols from Microsoft
     url: https://downloads.volatilityfoundation.org/volatility3/symbols/windows.zip

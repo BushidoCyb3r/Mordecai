@@ -13,8 +13,8 @@
 #      forensic tools the harness can use, with how to get each missing one (it installs none; the optional
 #      third-party downloads in config/local-tools.yaml come only on request: mordecai local-tools fetch NAME)
 #   5. asks about each set of rules and reference data (config/rules.yaml: ATT&CK, YARA, Sigma, capa rules, Volatility
-#      symbols, nuclei templates) and fetches the ones you choose into data/ once - or imports a bundle on an
-#      air-gapped host (--rules-from) - so nothing is downloaded while the harness runs
+#      symbols, nuclei templates, LOLBAS/GTFOBins/LOOBins) and fetches the ones you choose into data/ once - or
+#      imports a bundle on an air-gapped host (--rules-from) - so nothing is downloaded while the harness runs
 #   6. runs `mordecai doctor` (and the test suite with --test)
 set -euo pipefail
 

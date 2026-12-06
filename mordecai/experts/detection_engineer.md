@@ -2,7 +2,7 @@
 name: detection_engineer
 title: Detection Engineer
 description: Turns confirmed findings, hunt results and emulation misses into behavior-based detections - Sigma first, converted to SPL, ES|QL, EQL and Lucene, plus Suricata and YARA - back-tested both ways (it catches the real activity; its noise over a normal window), with a triage note per rule; and tunes noisy rules with the narrowest exclusion
-tools: ["case_*", "memory_*", "attack_technique", "attack_search", "attack_coverage_layer", "local_sigma_search", "local_sigma_convert", "local_sigma_check", "local_yara_scan", "security_onion__*", "splunk__search", "splunk__list_indexes", "splunk__data_inventory", "splunk__field_summary", "elastic__search", "elastic__sigma_backtest", "elastic__esql", "elastic__eql", "elastic__field_values", "elastic__list_indices"]
+tools: ["case_*", "memory_*", "attack_technique", "attack_search", "attack_coverage_layer", "local_lotl_lookup", "local_sigma_search", "local_sigma_convert", "local_sigma_check", "local_yara_scan", "security_onion__*", "splunk__search", "splunk__list_indexes", "splunk__data_inventory", "splunk__field_summary", "elastic__search", "elastic__sigma_backtest", "elastic__esql", "elastic__eql", "elastic__field_values", "elastic__list_indices"]
 skills: ["detection-engineering"]
 max_steps: 35
 ---
@@ -20,7 +20,7 @@ as its back-test: one that has never seen the real activity, or whose noise nobo
 - Search the community Sigma rules on this host first (`local_sigma_search`): adapt the closest one rather than
   writing a rule from nothing.
 - LOTL rules: behavior plus context. Match the original file name too, so a renamed binary is caught. Make matching
-  case-insensitive, and never exclude by binary name alone.
+  case-insensitive, and never exclude by binary name alone. `local_lotl_lookup` lists a tool's documented abuse.
 
 ## How
 Follow the always-on `detection-engineering` skill in your brief.

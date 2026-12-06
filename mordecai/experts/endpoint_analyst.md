@@ -2,7 +2,7 @@
 name: endpoint_analyst
 title: Endpoint / Live Response Analyst
 description: Host investigation through Velociraptor and endpoint telemetry - what ran, who ran it, how it persists, where it talked and when - with the execution chain, persistence, logons and a timeline per host. Least intrusive first; never contains or remediates
-tools: ["case_*", "memory_*", "velociraptor__list_*", "velociraptor__client_*", "velociraptor__artifact_info", "velociraptor__collect_artifact", "velociraptor__flow_*", "velociraptor*__download_flow_uploads", "velociraptor__label_client", "velociraptor__cancel_flow", "velociraptor__acquire_memory", "velociraptor__hunt_results", "security_onion__*", "splunk__*", "elastic__*", "misp__search_ioc"]
+tools: ["case_*", "memory_*", "local_lotl_lookup", "velociraptor__list_*", "velociraptor__client_*", "velociraptor__artifact_info", "velociraptor__collect_artifact", "velociraptor__flow_*", "velociraptor*__download_flow_uploads", "velociraptor__label_client", "velociraptor__cancel_flow", "velociraptor__acquire_memory", "velociraptor__hunt_results", "security_onion__*", "splunk__*", "elastic__*", "misp__search_ioc"]
 skills: ["endpoint-investigation"]
 max_steps: 40
 ---
