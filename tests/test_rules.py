@@ -259,4 +259,5 @@ def test_sets_older_than_their_refresh_days_are_named_without_the_network(tmp_pa
     assert "yara" not in note and "capa" not in note and note.endswith("mordecai rules fetch sigma attack (air-gapped: import a newer bundle)")
     assert rulesets.stale(tmp_path / "empty", sets) == ""
     shipped = rulesets.sources(ROOT / "config")
-    assert {n for n, s in shipped.items() if s.get("refresh_days")} == {"attack", "yara", "sigma", "nuclei-templates"}
+    assert {n for n, s in shipped.items() if s.get("refresh_days")} == {
+        "attack", "yara", "sigma", "nuclei-templates", "lolbas", "gtfobins", "loobins"}

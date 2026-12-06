@@ -53,11 +53,12 @@ and the expert team **writes, scores and revises its own skills** as it works.
   OpenAI-compatible server (vLLM, Ollama, llama.cpp, LM Studio, an MLX server).
 - **Package access** for the installer: PyPI, or a wheelhouse you copy in (`--wheelhouse DIR`) on an air-gapped
   network. The installer needs no root; only the optional `--harden-vault` uses sudo.
-- **Rules and reference data** (MITRE ATT&CK, YARA, Sigma and capa rules, Volatility symbols, nuclei templates): the
-  installer asks about each and fetches them once into `data/`, or imports a bundle made on a connected host
-  (`--rules-from FILE`) on an air-gapped one. The harness downloads nothing while it runs: Volatility (2.4+) runs
-  `--offline` and MemProcFS without Microsoft's symbol server. Scanners that update themselves need their own
-  offline options, e.g. nuclei `-duc` (SETUP.md, *Air-gapped networks*).
+- **Rules and reference data** (MITRE ATT&CK, YARA, Sigma and capa rules, Volatility symbols, nuclei templates, the
+  LOLBAS, GTFOBins and LOOBins lists of built-in tools attackers abuse): the installer asks about each and fetches
+  them once into `data/`, or imports a bundle made on a connected host (`--rules-from FILE`) on an air-gapped one. The
+  harness downloads nothing while it runs: Volatility (2.4+) runs `--offline` and MemProcFS without Microsoft's symbol
+  server. Scanners that update themselves need their own offline options, e.g. nuclei `-duc` (SETUP.md, *Air-gapped
+  networks*).
 - Optional: the connectors you have, local forensic tools (SETUP.md section 8; `mordecai local-tools status` says how
   to get each missing one), and Chrome or Chromium for the
   browser-driven accessibility tests.
@@ -378,6 +379,7 @@ and a Velociraptor `investigator,api` client.
 | tool | what | verified |
 |---|---|---|
 | `local_ez_tool` | Eric Zimmerman parsers to CSV (MFTECmd, PECmd, LECmd, JLECmd, AmcacheParser, AppCompatCacheParser, RECmd + batch, SBECmd, SrumECmd, EvtxECmd, RBCmd, WxTCmd, SQLECmd, bstrings) via `dotnet` or native | stand-in (.NET not on dev box) |
+| `local_lotl_lookup` | What LOLBAS (Windows), GTFOBins (Linux) and LOOBins (macOS) list a tool for: ATT&CK ids, example command lines, paths, detections; or the tools that can download, execute, dump credentials... | reads `data/rules/lotl` |
 | `local_sigma_search` | Search the community Sigma rules on this host (`mordecai rules fetch sigma`) by words, ATT&CK id or log source; one rule's YAML by its id | reads `data/rules/sigma` |
 | `local_sigma_convert` / `local_sigma_check` | Sigma to SPL / ES\|QL / EQL / Lucene / KQL (Sentinel, Defender) with the right pipelines; a rule from this host by its id | **real sigma-cli** |
 | `local_memprocfs` | MemProcFS: process tree, netstat, **FindEvil**, forensic timelines, VFS browse; runs in an isolated subprocess | stand-in (no memory image) |
@@ -774,8 +776,8 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md): privately, through Gi
   tools are compared with upstream on GitHub's machines, and an issue opens when a pin is behind. Nothing is
   downloaded where Mordecai runs.
 - **Rules and reference data on a host:** `mordecai rules status` and `doctor` name the sets older than their
-  `refresh_days` in `config/rules.yaml` (ATT&CK 90 days; YARA, Sigma, nuclei templates 30). Fetch them again or
-  import a newer bundle. This compares dates only: nothing is looked up on the network.
+  `refresh_days` in `config/rules.yaml` (ATT&CK 90 days; YARA, Sigma, nuclei templates, LOLBAS, GTFOBins, LOOBins 30).
+  Fetch them again or import a newer bundle. This compares dates only: nothing is looked up on the network.
 - **Making a release:** bump `__version__` in `mordecai/__init__.py` (the package version comes from there) in the
   pull request; once it is merged, tag that commit and publish it:
   `git tag -a v0.2.1 -m "Mordecai 0.2.1" && git push origin v0.2.1 && gh release create v0.2.1 --notes "..."`.

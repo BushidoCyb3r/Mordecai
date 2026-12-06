@@ -308,7 +308,7 @@ def load_config(path: str | Path) -> HarnessConfig:
     # rule folders: as configured (relative to config/), else the sets `mordecai rules` keeps in data/rules/
     forensics = dict(raw.get("forensics") or {})
     for key, folder in (("yara_rules_dir", "yara"), ("sigma_rules_dir", "sigma"), ("capa_rules_dir", "capa"),
-                        ("volatility_symbols_dir", "volatility-symbols")):
+                        ("volatility_symbols_dir", "volatility-symbols"), ("lotl_dir", "lotl")):
         given, fetched = str(forensics.get(key) or "").strip(), rel("../data/rules") / folder
         forensics[key] = str(rel(given)) if given else str(fetched) if fetched.is_dir() else ""
     # Windows symbol tables the analyst adds for builds newer than the packs; `rules fetch` replaces packs, never this

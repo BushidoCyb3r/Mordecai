@@ -29,6 +29,8 @@ secrets: never copy one into the case.
 - **Rarity:** how many hosts and users run this tool with this command shape here, over 30 days.
 
 ## 2. Activities (examples, not a complete list)
+A tool you do not know: `local_lotl_lookup` says what LOLBAS, GTFOBins or LOOBins list it for, with ATT&CK ids and
+command shapes; `use` or `technique` lists the tools that can do something. Not listed is no proof of benign.
 - Download (T1105): certutil -urlcache/-verifyctl, bitsadmin /transfer, curl.exe, Invoke-WebRequest, msiexec or
   mshta with a URL, finger; curl or wget piped to a shell, python -c, scp, nc.
 - Proxy execution (T1218, T1127, T1220, T1202): rundll32 (user-folder DLL, no arguments, javascript:), regsvr32

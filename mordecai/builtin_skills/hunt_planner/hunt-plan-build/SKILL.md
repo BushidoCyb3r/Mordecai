@@ -39,8 +39,9 @@ list them with the data source that would close each.
 - **Living off the land** (LOTL, LOLBins, LOLBAS, GTFOBins, LOOBins): plan by attacker activity (download, proxy
   execution, scripting, discovery bursts, credential access, remote execution, persistence, evasion, tunnels and
   remote access, exfiltration), each mapped to ATT&CK and naming the fields it needs: command line, parent,
-  original file name, signer. Hosts without command lines are a telemetry gap for every LOTL hunt. The shared
-  skills `lotl-hunting` (activities and method) and `lotl-hunting-esql` (tested Elastic queries) hold the rest.
+  original file name, signer. `local_lotl_lookup(technique=...)` lists the tools that can do each one, per platform.
+  Hosts without command lines are a telemetry gap for every LOTL hunt. The shared skills `lotl-hunting` (activities
+  and method) and `lotl-hunting-esql` (tested Elastic queries) hold the rest.
 
 ## 4. Data status
 `data_confirmed` (the survey found the source and fields), `data_unconfirmed` (not surveyed) or `no_data` (no source

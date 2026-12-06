@@ -1,6 +1,7 @@
 """Rules and reference data the tools read, kept on this host so nothing is downloaded while the harness runs.
 
-config/rules.yaml lists the sets (YARA, Sigma and capa rules, MITRE ATT&CK, Volatility symbols, nuclei templates):
+config/rules.yaml lists the sets (YARA, Sigma and capa rules, MITRE ATT&CK, Volatility symbols, nuclei templates,
+the LOLBAS, GTFOBins and LOOBins lists):
 where each comes from and where it goes under data/. Each is fetched once - by scripts/install.sh, which asks about
 each, or `mordecai rules` - from its source, an internal mirror or a local path. An air-gapped host gets them from a
 bundle made on a connected host (`mordecai rules bundle`, then `mordecai rules import` here). data/rules.lock.json
@@ -36,6 +37,7 @@ from typing import Any, Callable, TextIO
 
 import httpx
 
+from . import lotl_catalog
 from .config import load_yaml
 from .toolspecs import sha256_file
 
@@ -327,6 +329,8 @@ def fetch(data: Path, name: str, spec: dict[str, Any], transport: Any = None,
             if fmt == "file":
                 if item.get("check") == "attack":
                     _check_attack(got)
+                elif item.get("check") == "lotl":
+                    lotl_catalog.load(got)
                 built = got
                 continue
             into = built / PurePosixPath(url.split("?")[0]).name.split(".")[0] if len(items) > 1 else built
