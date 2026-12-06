@@ -382,6 +382,9 @@ class Forensics:
                 return "ERROR: chainsaw needs forensics.sigma_rules_dir (and its mapping file) configured"
             mapping = (self.bin.get("chainsaw_mapping") or "")
             argv = [self._which("chainsaw"), "hunt", str(p), "-s", self.sigma_rules_dir, "--csv", "--output", str(out)]
+            floor = sigma_rules.LEVELS.get(min_level, sigma_rules.LEVELS["medium"])  # the floor hayabusa gets with -m
+            argv += [a for lv, rank in sigma_rules.LEVELS.items() if rank <= floor
+                     for a in ("--level", lv.replace("informational", "info"))]
             if mapping:
                 argv += ["--mapping", mapping]
             return await self._run(argv, timeout=3600) + f"\n[output dir {out}]"

@@ -65,3 +65,30 @@ def test_tools_take_a_rule_by_id(tmp_path):
     assert "rules fetch sigma" in bare.sigma_search(query="certutil")
     servers = _with_sigma_rules({"so": {"module": "m", "env": None}, "web": {"url": "u"}}, str(root))
     assert servers == {"so": {"module": "m", "env": {"MORDECAI_SIGMA_RULES": str(root)}}, "web": {"url": "u"}}
+
+
+def test_chainsaw_gets_the_level_floor(tmp_path, monkeypatch):
+    """chainsaw loads only the rules at or above min_level, as hayabusa does with -m."""
+    import asyncio
+
+    from mordecai.tools import forensics
+    root = pack(tmp_path)
+    (tmp_path / "ev").mkdir()
+    (tmp_path / "ev" / "a.evtx").write_bytes(b"")
+    f = Forensics({"sigma_rules_dir": str(root)}, [tmp_path / "ev"], Case(tmp_path / "cases", "SIG-3"))
+    monkeypatch.setattr(forensics.shutil, "which", lambda c: "/x/chainsaw" if c == "chainsaw" else None)
+    seen: list = []
+
+    async def fake_run(argv, timeout=None, cwd=None):
+        seen.append(argv)
+        return ""
+
+    monkeypatch.setattr(f, "_run", fake_run)
+
+    def levels(*min_level):
+        asyncio.run(f.evtx_hunt(str(tmp_path / "ev" / "a.evtx"), *min_level))
+        return [seen[-1][i + 1] for i, a in enumerate(seen[-1]) if a == "--level"]
+
+    assert levels() == ["critical", "high", "medium"]  # the default floor
+    assert levels("high") == ["critical", "high"]
+    assert levels("informational")[-1] == "info"  # chainsaw's name for it

@@ -16,7 +16,7 @@ _LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 
 def _rules(folder: str) -> list[tuple[Path, dict[str, Any], str]]:
-    """(file, rule, file text) for each rule in the folder. Read on every call: about 0.2 s for the core package."""
+    """(file, rule, file text) for each rule in the folder. Read on every call: about 0.35 s for the core+ package."""
     root = Path(folder) if folder else None
     if not root or not root.is_dir():  # never Path(""): that would read the working folder
         return []
