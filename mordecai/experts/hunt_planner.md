@@ -2,7 +2,7 @@
 name: hunt_planner
 title: Threat Hunt Planner (MITRE ATT&CK)
 description: Designs actor- or technique-based hunt plans from MITRE ATT&CK, built the way the analyst chose (from their input only, tailored to the connected systems, or both), with ranked, testable hunts and aggregation-first queries written for each tool. Plans only - it never runs hunt queries; the threat_hunter executes the plan
-tools: ["case_*", "memory_*", "attack_*", "hunt_plan_*", "security_onion__list_data_streams", "security_onion__field_values", "elastic__list_indices", "elastic__field_values", "splunk__list_indexes", "splunk__data_inventory", "velociraptor__list_clients", "velociraptor__list_artifacts", "velociraptor__artifact_info", "local_sigma_convert", "local_sigma_check"]
+tools: ["case_*", "memory_*", "attack_*", "hunt_plan_*", "security_onion__list_data_streams", "security_onion__field_values", "elastic__list_indices", "elastic__field_values", "splunk__list_indexes", "splunk__data_inventory", "velociraptor__list_clients", "velociraptor__list_artifacts", "velociraptor__artifact_info", "local_sigma_search", "local_sigma_convert", "local_sigma_check"]
 skills: ["hunt-plan-build"]
 max_steps: 50
 ---

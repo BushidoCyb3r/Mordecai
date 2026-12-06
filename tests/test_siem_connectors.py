@@ -325,3 +325,20 @@ def test_search_timeout_is_enforced_by_the_cluster(monkeypatch):
         so.search("*")
     with pytest.raises(ValueError, match="SO_SEARCH_TIMEOUT"):
         load(monkeypatch, "security_onion", {"SO_URL": "https://so.invalid:9200", "SO_SEARCH_TIMEOUT": "1h; x"})
+
+
+def test_sigma_backtest_takes_a_rule_id(monkeypatch, tmp_path):
+    """A community rule on this host, by its id: config.py tells our connectors where the rules are."""
+    pytest.importorskip("sigma.backends.elasticsearch")
+    (tmp_path / "curl.yml").write_text("title: curl run\nid: 0f6c2c55-9a43-4f1e-8d7b-3b2e1c4d5a66\nlevel: low\n"
+                                       "logsource: {product: linux, category: process_creation}\n"
+                                       "detection:\n  sel:\n    process.executable|endswith: /curl\n  condition: sel\n")
+    so = load(monkeypatch, "security_onion", {"SO_URL": "https://so.invalid:9200", "SO_API_KEY": "k3y",
+                                               "MORDECAI_SIGMA_RULES": str(tmp_path)})
+    seen: list = []
+    mock(so, "https://so.invalid:9200", lambda m, p, b: httpx.Response(200, json={"hits": {"total": {"value": 0}, "hits": []}}),
+         seen)
+    r = json.loads(so.sigma_backtest("0F6C2C55-9a43-4f1e-8d7b-3b2e1c4d5a66", [], "logs-x", days=7))["rules"][0]
+    assert r["title"] == "curl run" and "curl" in r["query"]
+    with pytest.raises(ToolError, match="no Sigma rule with id"):
+        so.sigma_backtest("00000000-0000-0000-0000-000000000000", [], "logs-x", days=7)

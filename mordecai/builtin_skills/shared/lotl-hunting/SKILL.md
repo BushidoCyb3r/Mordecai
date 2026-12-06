@@ -56,7 +56,8 @@ Elastic data: load `lotl-hunting-esql` (tested queries). Elsewhere build the sam
 child for the tools above; renamed (original file name differs) or moved (outside the system folder); rare command
 shapes (numbers replaced, two hosts or fewer); encoded or obfuscated shells; discovery bursts (four or more recon
 tools in ten minutes from one user); servers starting shells; download-and-run and reverse shells; the tools' own
-connections and DNS lookups.
+connections and DNS lookups. The threat_hunter and detection_engineer also have the community Sigma rules on this
+host: `local_sigma_search` with a tool's name lists them, and `sigma_backtest` takes a rule's id.
 
 ## 4. Traps
 - Match the child's own event: cmd.exe strips `^` before starting it. Carets, stray quotes or %VAR:~x,y% in a

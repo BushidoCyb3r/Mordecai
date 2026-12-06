@@ -21,6 +21,8 @@ source: Mordecai built-in
   A rule on a field that is never populated never fires.
 
 ## 3. Write it in Sigma
+- Start from the community rules on this host: `local_sigma_search` by technique, tool or log source. Adapt the
+  closest one: a new id, the original under `related` (type: derived), and its false positives checked here.
 - Fields: title, id (a new UUID), status experimental, description (what it detects and why it matters), references
   (the case finding ids), author, date, tags (attack.<tactic>, attack.tXXXX), logsource, detection, falsepositives,
   level.
@@ -31,12 +33,12 @@ source: Mordecai built-in
 - Network behavior: a Suricata rule or a Zeek-based query. Files: YARA, tested with `local_yara_scan` on the sample.
 
 ## 4. Back-test both ways
-- Elastic and Security Onion: `sigma_backtest` (security_onion__ or elastic__) takes the Sigma YAML itself, converts
-  it with the pipelines you name and returns total hits, hits per day, the top hosts / users / processes / parents
-  and samples. Pick the pipeline for the data: `ecs_windows` for Elastic Agent / Winlogbeat Windows events,
-  `ecs_zeek_beats` for Zeek; none when the rule already uses ECS field names (process.executable, event.type).
-  Point `index` at the stream that holds the data (`list_data_streams`). Splunk: the converted SPL with
-  `splunk__search`.
+- Elastic and Security Onion: `sigma_backtest` (security_onion__ or elastic__) takes the Sigma YAML itself (or a
+  rule id from `local_sigma_search`), converts it with the pipelines you name and returns total hits, hits per day,
+  the top hosts / users / processes / parents and samples. Pick the pipeline for the data: `ecs_windows` for
+  Elastic Agent / Winlogbeat Windows events, `ecs_zeek_beats` for Zeek; none when the rule already uses ECS field
+  names (process.executable, event.type). Point `index` at the stream that holds the data (`list_data_streams`).
+  Splunk: the converted SPL with `splunk__search`.
 - **Catches it:** run it over the window of the real activity (`start` / `end`). It must hit. If it does not, fix
   the rule before anything else.
 - **Noise:** run it over a normal window (`days`, 30 by default, at most 90). Report the hit count, the average a day
