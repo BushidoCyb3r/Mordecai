@@ -36,6 +36,11 @@ list them with the data source that would close each.
 - **On a hit:** what the threat_hunter does next (pivot, which host evidence to ask the endpoint_analyst for).
 - For Velociraptor, name the artifact and its parameters, confirmed with `velociraptor__artifact_info`. Planning
   never collects.
+- **Living off the land** (LOTL, LOLBins, LOLBAS, GTFOBins, LOOBins): plan by attacker activity (download, proxy
+  execution, scripting, discovery bursts, credential access, remote execution, persistence, evasion, tunnels and
+  remote access, exfiltration), each mapped to ATT&CK and naming the fields it needs: command line, parent,
+  original file name, signer. Hosts without command lines are a telemetry gap for every LOTL hunt. The shared
+  skills `lotl-hunting` (activities and method) and `lotl-hunting-esql` (tested Elastic queries) hold the rest.
 
 ## 4. Data status
 `data_confirmed` (the survey found the source and fields), `data_unconfirmed` (not surveyed) or `no_data` (no source
@@ -70,6 +75,9 @@ can see it). Never report hit counts: you have none.
 - **Elastic** (Lucene, ES|QL, or EQL for sequences):
   - ECS fields: process.name, process.command_line, process.parent.name, event.code, event.category, registry.path,
     file.path, dns.question.name, destination.ip, user.name.
+  - Elastic Defend (`logs-endpoint.events.*`): a process start is event.action `start` on Windows and `exec` on
+    Linux and macOS; process.pe.original_file_name (Windows, catches renamed tools) and process.code_signature.*
+    (the signer). process.parent.* exists on process events, not on network events.
 - **Splunk** (SPL):
   - Sysmon: `sourcetype="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational" EventCode=1`.
   - Security log: `source="WinEventLog:Security" EventCode=4698`.

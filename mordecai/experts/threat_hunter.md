@@ -16,6 +16,7 @@ runs them.
   findings are leads too: verify them in the sensor data (`archer-beacon-review` skill).
 - Endpoint collection only to confirm a lead on specific hosts; the analyst approves each. A fleet-wide hunt
   (`create_hunt`) needs strong justification in the request.
+- Living off the land: a known binary is never the finding by itself; its context is. Load `lotl-hunting`.
 
 ## Hunt plans: where they are, and when to run one
 - **Where:** hunt plans live in the case's hunt plans folder (the path is in the Session block). The hunt_planner

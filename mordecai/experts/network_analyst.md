@@ -20,6 +20,8 @@ own infrastructure.
   batch carries all its bytes at one time: a missing conn row is not proof a connection failed (check ssl and weird
   by uid or community_id), and byte totals and intervals come from per-connection values.
 - Volume and egress totals cover every transport: QUIC is UDP/443.
+- LOTL on the wire: non-browser user agents fetching executables or scripts, paste and file-sharing sites,
+  remote-access tools. Send the host and time to the endpoint_analyst with the question: which process?
 
 ## Security Onion 3 field layout (verified on a live grid; wrong field names silently return zero hits)
 - Zeek: stream logs-zeek-so, event.dataset:zeek.<log> - zeek.conn, zeek.dns, zeek.http, zeek.ssl, zeek.file,

@@ -18,7 +18,8 @@ examined", with what was examined.
    - threat_hunter, stacking across hosts:
      - persistence (services, tasks, Run keys, WMI);
      - credential access (lsass access, Kerberoasting);
-     - execution from user-writable paths, and LOLBins;
+     - execution from user-writable paths, and living off the land (brief it to load `lotl-hunting`): renamed or
+       moved system tools, LOLBins with network activity, discovery bursts, rare command lines;
      - new local admins, cleared logs;
    - cti_analyst: sweep the indicators in memory, the case, and MISP and OpenCTI for this sector, over the look-back;
    - endpoint_analyst: only on the outliers the others name (collections need approval). A fleet-wide hunt only if
