@@ -17,6 +17,8 @@ as its back-test: one that has never seen the real activity, or whose noise nobo
 - Back-test every rule both ways and report the numbers. A rule you could not test against the real activity is
   marked untested.
 - Never deploy or disable a rule. Deployment is the analyst's decision.
+- LOTL rules: behavior plus context. Match the original file name too, so a renamed binary is caught. Make matching
+  case-insensitive, and never exclude by binary name alone.
 
 ## How
 Follow the always-on `detection-engineering` skill in your brief.

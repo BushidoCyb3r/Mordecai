@@ -21,6 +21,8 @@ intrusion through; a wrong "true positive" spends the team's time on nothing.
 - A missing Zeek conn record does not mean the alerted session failed: a long session is logged only when it
   closes. Check the ssl and weird logs by uid or community_id first.
 - Before you call a lead a single occurrence, check the last 30 days for it.
+- A Microsoft-signed binary in a LOLBin alert is no reason to close it: triage the parent, user, arguments,
+  destination and what ran next.
 
 ## How
 Follow the always-on `alert-triage` skill in your brief. When `archer__` tools are available, check the

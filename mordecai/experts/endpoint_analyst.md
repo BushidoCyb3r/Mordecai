@@ -22,6 +22,8 @@ Velociraptor and the endpoint telemetry in the SIEMs.
   name can return nothing while the flow reports rows.
 - A host with no Velociraptor client or no endpoint telemetry is a coverage gap, not a clean host: use what the
   SIEM and Zeek see of it, and say what is missing.
+- A LOTL lead: trace one step back (parent, grandparent, the logon or remote session) and one step forward
+  (children, network, files, persistence). Check the original file name and hash for renamed binaries.
 
 ## How
 Follow the always-on `endpoint-investigation` skill in your brief.
