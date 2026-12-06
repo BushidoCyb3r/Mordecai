@@ -198,8 +198,9 @@ def sigma_backtest(rule: str, pipelines: list[str] | None = None, index: str = "
     = wrong field names = no hits. Returns
     the query, total hits, hits per day, the top hosts / users / processes / event codes and a few sample events.
     Run it twice: over the window where the real activity happened (start/end, ISO; it must catch it) and over a
-    normal recent window (days, default 30, at most 90; its noise). Read-only. `index` defaults to all SO data (logs-*-so); Windows endpoint data
-    from Elastic Agent sits in logs-windows* / logs-system* streams (see list_data_streams)."""
+    normal recent window (days, default 30, at most 90; its noise). Read-only. `index` defaults to the SO data
+    (logs-*-so), which holds no endpoint events: for an endpoint rule set it, e.g. "logs-endpoint.events.process-*"
+    for Elastic Defend process events, or "logs-windows.*" for Windows event logs (see list_data_streams)."""
     from .sigma_backtest import backtest
     return dumps(backtest(es, INDEX, rule, pipelines, index, days, start, end, sample))
 

@@ -113,9 +113,10 @@ def backtest(es: Any, default_index: str, rule_yaml: str, pipelines: list[str] |
         top = {f: v for f, v in top.items() if v}
         samples = [{k: v for k, v in (h.get("_source") or {}).items()} for h in res["hits"]["hits"]]
         if total == 0:
-            hint = ("no hits: either quiet here or its fields do not match this data. Run it over a window where the "
-                    "real activity happened, and check the field names in the query against list_data_streams / "
-                    "field_values (wrong pipeline = wrong field names)")
+            hint = (f"no hits in {idx}: either quiet here, the events are in another index (list_data_streams; "
+                    "endpoint events are often in logs-endpoint.events.*), or its fields do not match this data. Run "
+                    "it over a window where the real activity happened, and check the field names in the query "
+                    "against field_values (wrong pipeline = wrong field names)")
         else:
             hint = (f"{total} hits, {total / span:.1f} a day on average, most in one day {max(per_day.values())}. "
                     "Check the top values: hits spread over many normal hosts and users mean noise to tune out "
