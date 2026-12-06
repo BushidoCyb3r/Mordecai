@@ -18,7 +18,7 @@ as its back-test: one that has never seen the real activity, or whose noise nobo
   marked untested.
 - Never deploy or disable a rule. Deployment is the analyst's decision.
 - Search the community Sigma rules on this host first (`local_sigma_search`): adapt the closest one rather than
-  writing a rule from nothing.
+  writing a rule from nothing. Pick from the results; back-test by id without opening each rule.
 - LOTL rules: behavior plus context. Match the original file name too, so a renamed binary is caught. Make matching
   case-insensitive, and never exclude by binary name alone. `local_lotl_lookup` lists a tool's documented abuse.
 
