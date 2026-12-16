@@ -1,6 +1,7 @@
 """Open case files (hunt plans, hunt results, Navigator layers) in a desktop editor, from the dashboard.
 
-Two ways, both offered next to every saved plan:
+"Open" (ASK) hands the file to the system, which asks which app to use (desktop portal / Windows "Open with"; macOS
+and desktops without a portal use the default app). The menu next to it offers specific editors, two ways:
   - **On this host:** the dashboard server launches an editor installed here: VS Code, Obsidian, the desktop's
     default text editor, or any other app that registers for text files. The editor appears on the host's screen,
     so the dashboard offers this only to a browser running on the host itself.
@@ -221,8 +222,48 @@ def detect(refresh: bool = False) -> list[Editor]:
 
 
 # ---- launch ----------------------------------------------------------------------------------------
+ASK = "ask"  # editor id for "Open": the system asks which app to use
+
+
+def _portal_argv(fd: int) -> list[str] | None:
+    """busctl call to the desktop portal's OpenFile with ask=true: the desktop shows its "Open with" chooser."""
+    busctl = shutil.which("busctl")
+    return [busctl, "--user", "call", "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.OpenURI", "OpenFile", "sha{sv}", "", str(fd), "1", "ask", "b", "true"] if busctl else None
+
+
+def _open_ask(path: Path, env: dict[str, str] | None) -> str:
+    if os.name == "nt":  # Windows' own "How do you want to open this file?" dialog
+        subprocess.Popen(["rundll32.exe", "shell32.dll,OpenAs_RunDLL", str(path)], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return f"asked which app should open {path.name}"
+    env = env if env is not None else graphical_env()
+    if env is None:
+        raise ValueError("no desktop session on this host to open the file in (nobody is logged in graphically)")
+    if sys.platform != "darwin":
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            argv = _portal_argv(fd)
+            r = subprocess.run(argv, env=env, pass_fds=(fd,), capture_output=True, timeout=10) if argv else None
+        except (OSError, subprocess.SubprocessError):
+            r = None
+        finally:
+            os.close(fd)
+        if r and r.returncode == 0:
+            return f"asked which app should open {path.name}"
+    # macOS, or no portal: the system's default app for the file
+    argv = ["open"] if sys.platform == "darwin" else [shutil.which("gio"), "open"] if shutil.which("gio") else ["xdg-open"]
+    r = subprocess.run(argv + [str(path)], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    if r.returncode != 0:
+        lines = r.stderr.decode(errors="replace").strip().splitlines()
+        raise ValueError(f"the system could not open the file: {lines[-1] if lines else f'exit {r.returncode}'}")
+    return f"opened {path.name} with the default app"
+
+
 def open_file(editor_id: str, path: Path, env: dict[str, str] | None = None) -> str:
-    """Open `path` with the detected editor `editor_id`. The caller has confined `path` already."""
+    """Open `path` with the detected editor `editor_id`, or ASK. The caller has confined `path` already."""
+    if editor_id == ASK:
+        return _open_ask(Path(path), env)
     ed = next((e for e in detect() if e.id == editor_id), None)
     if not ed:
         raise ValueError(f"no editor {editor_id!r} on this host")

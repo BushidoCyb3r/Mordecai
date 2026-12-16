@@ -89,6 +89,24 @@ def test_open_file(tmp_path, monkeypatch):
         editors.open_file("rec", plan)
 
 
+def test_open_ask(tmp_path, monkeypatch):
+    plan = tmp_path / "report_x.md"
+    plan.write_text("# r\n")
+    monkeypatch.setattr(editors.sys, "platform", "linux")
+    assert editors._portal_argv(7) is None or editors._portal_argv(7)[-6:] == ["", "7", "1", "ask", "b", "true"]
+    # the portal gets the open file as an fd it can read, with ask=true
+    probe = [sys.executable, "-c", "import os, sys, pathlib; pathlib.Path(sys.argv[2]).write_text(os.read(int(sys.argv[1]), 9).decode())"]
+    monkeypatch.setattr(editors, "_portal_argv", lambda fd: probe + [str(fd), str(tmp_path / "seen.txt")])
+    assert editors.open_file(editors.ASK, plan, dict(os.environ)).startswith("asked which app")
+    assert (tmp_path / "seen.txt").read_text() == "# r\n"
+    # no portal: the default app; its failure is reported
+    monkeypatch.setattr(editors, "_portal_argv", lambda fd: None)
+    monkeypatch.setattr(editors.shutil, "which", lambda c: None)
+    monkeypatch.setattr(editors.subprocess, "run", lambda argv, **k: SimpleNamespace(returncode=4, stderr=b"no handler\n"))
+    with pytest.raises(ValueError, match="no handler"):
+        editors.open_file(editors.ASK, plan, {})
+
+
 def test_viewer_on_host():
     def req(client, server):
         return SimpleNamespace(client=SimpleNamespace(host=client) if client else None, scope={"server": (server, 8765)})

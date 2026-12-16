@@ -267,7 +267,7 @@ const S = {
   subs: new Map(), turns: [], turn: null, hero: null,
   insp: { open: pref("insp", "1") === "1", tab: "findings", thread: null },
   subframeOpen: null, playbook: "", running: false, runLabel: "", telemetry: null, audit: null,
-  drafts: new Map(), dialogs: [], menu: null, ui: {},
+  drafts: new Map(), queued: new Map(), dialogs: [], menu: null, ui: {},
   live: new Map(),        // agent_id -> { text, seq }: the reply being streamed right now
   stopArmed: new Map(),   // subagent id -> time until which "Confirm stop" stays armed (survives re-renders)
   announced: new Set(),   // approval ids already announced to screen readers
@@ -446,11 +446,12 @@ function buildOps() {
   ui.subframe = el("div", { class: "subframe", hidden: true });
   ui.input = el("textarea", { id: "composer", rows: 1, placeholder: "Task Mordecai…", "aria-label": "Message Mordecai", oninput: onComposerInput, onkeydown: onComposerKey });
   ui.pbPill = el("div", { class: "pb-pill", hidden: true });
+  ui.queue = el("div", { class: "queue", role: "list", "aria-label": "Queued messages", hidden: true });
   ui.pbBtn = el("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: (e) => openMenu(e.currentTarget, playbookMenu()) }, icon("list", 15), "Playbook");
   ui.modelBtn = el("button", { type: "button", class: "btn btn-ghost btn-sm", title: "Mordecai's model (config/models.yaml)", onclick: (e) => openModelMenu(e.currentTarget) });
   ui.sendBtn = el("button", { type: "submit", class: "btn btn-primary icon-btn", "aria-label": "Send", title: "Send" }, icon("up", 16, 2));
   const form = el("form", { class: "composer", onsubmit: (e) => { e.preventDefault(); sendOrStop(); } },
-    ui.pbPill, ui.input,
+    ui.queue, ui.pbPill, ui.input,
     el("div", { class: "composer-bar" }, ui.pbBtn, ui.modelBtn, el("span", { class: "hint", text: "Enter to send · Shift+Enter for a new line" }), ui.sendBtn));
   ui.status = el("div", { class: "statusbar" });
   const dock = el("div", { class: "dock" }, el("div", { class: "dock-inner" }, ui.subframe, form, ui.status));
@@ -563,25 +564,38 @@ function renderComposerState() {
   clear(S.ui.modelBtn).append(el("span", { class: "dot ok" }), modelLabel(st.model), icon("chevD", 14));
   S.ui.modelBtn.disabled = S.running;
   const btn = clear(S.ui.sendBtn);
-  if (S.running) { btn.append(icon("stop", 15, 2.2)); btn.setAttribute("aria-label", "Stop the operation"); btn.title = "Stop the operation"; }
+  const typed = !!(S.ui.input.value.trim() || S.playbook);
+  if (S.running && typed) { btn.append(icon("up", 16, 2)); btn.setAttribute("aria-label", "Queue"); btn.title = "Queue: sent when Mordecai finishes"; }
+  else if (S.running) { btn.append(icon("stop", 15, 2.2)); btn.setAttribute("aria-label", "Stop the operation"); btn.title = "Stop the operation"; }
   else { btn.append(icon("up", 16, 2)); btn.setAttribute("aria-label", "Send"); btn.title = "Send"; }
-  S.ui.input.placeholder = S.running ? "Mordecai is working. Stop it, or wait for its report."
+  S.ui.input.placeholder = S.running ? "Mordecai is working. Type to queue a message for when it finishes."
     : st.interrupted ? "Resume or end the interrupted operation above, or send a new task (that ends it)" : "Task Mordecai…";
   if (S.playbook) {
     clear(S.ui.pbPill).append(icon("list", 13), `Playbook: ${humanPb(S.playbook)}`,
       el("button", { type: "button", "aria-label": "Remove playbook", onclick: () => setPlaybook("") }, icon("x", 13, 2)));
     S.ui.pbPill.hidden = false;
   } else S.ui.pbPill.hidden = true;
+  renderQueue();
 }
 function setPlaybook(p) { S.playbook = p; renderComposerState(); S.ui.input.focus(); }
 function onComposerInput() {
   const ta = S.ui.input; ta.style.height = "auto"; ta.style.height = Math.min(240, ta.scrollHeight) + "px";
   if (S.st && S.st.conversation) S.drafts.set(S.st.conversation.id, ta.value);
+  if (S.running) renderComposerState();  // the send button flips between Queue and Stop
 }
-function onComposerKey(e) { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendOrStop(); } }
-async function sendOrStop() {
-  if (S.running) { try { await api("/api/stop", {}); } catch (e) { toast(e.message, true); } return; }
+function onComposerKey(e) { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendOrStop(true); } }
+// While Mordecai works, Enter and the send button queue the message; only the button with nothing typed stops it.
+async function sendOrStop(fromKey) {
   const text = S.ui.input.value.trim();
+  if (S.running) {
+    if (text || S.playbook) {
+      queueList(true).push({ text, playbook: S.playbook || "" });
+      S.ui.input.value = ""; onComposerInput(); S.playbook = ""; renderComposerState();
+      if (S.st && S.st.conversation) S.drafts.delete(S.st.conversation.id);
+      toast("Queued. It is sent when Mordecai finishes.");
+    } else if (!fromKey) { try { await api("/api/stop", {}); } catch (e) { toast(e.message, true); } }
+    return;
+  }
   if (!text && !S.playbook) { S.ui.input.focus(); return; }
   await send(text, S.playbook);
 }
@@ -591,6 +605,36 @@ async function send(text, playbook) {
     S.ui.input.value = ""; onComposerInput(); S.playbook = ""; renderComposerState();
     if (S.st && S.st.conversation) S.drafts.delete(S.st.conversation.id);
   } catch (e) { toast(e.message, true); }
+}
+
+// Messages typed while Mordecai works, per conversation; sent one at a time as each run ends (not after Stop).
+function queueList(create) {
+  const k = S.st && S.st.conversation ? S.st.conversation.id : "";
+  if (create && !S.queued.has(k)) S.queued.set(k, []);
+  return S.queued.get(k) || [];
+}
+function renderQueue() {
+  const box = S.ui.queue; if (!box) return;
+  const q = queueList(false);
+  clear(box); box.hidden = !q.length;
+  q.forEach((m, i) => box.append(el("div", { class: "queue-row", role: "listitem" }, icon("clock", 13),
+    el("span", { class: "t", text: (m.playbook ? `[${humanPb(m.playbook)}] ` : "") + (firstLine(m.text, 160) || "(no details)") }),
+    !S.running && i === 0 ? el("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => drainQueue() }, "Send now") : null,
+    el("button", { type: "button", class: "btn btn-ghost icon-btn btn-sm", "aria-label": "Remove queued message", title: "Remove",
+      onclick: () => { q.splice(q.indexOf(m), 1); renderQueue(); } }, icon("x", 13, 2)))));
+}
+async function drainQueue() {
+  const q = queueList(false);
+  if (!q.length || S.running) return;
+  const m = q.shift(); renderQueue();
+  // run_end arrives just before the server's run task is done: retry a busy refusal briefly
+  for (let i = 0; ; i++) {
+    try { await api("/api/message", { text: m.text, playbook: m.playbook }); return; }
+    catch (e) {
+      if (/already running/.test(e.message) && i < 10) { await new Promise((r) => setTimeout(r, 500)); continue; }
+      q.unshift(m); renderQueue(); toast(e.message, true); return;
+    }
+  }
 }
 
 /* ---------------------------------------------------------------- feed */
@@ -1036,7 +1080,7 @@ const H = {
   },
   run_start(d) { S.running = true; S.runLabel = d.label; onRunChanged(); },
   run_end(d, ev) {
-    if (!ev.replay) { S.running = false; onRunChanged(); }
+    if (!ev.replay) { S.running = false; onRunChanged(); if (!d.stopped && !d.interrupted) drainQueue(); }
     const t = S.turn;
     S.live.delete("lead"); if (t) dropLeadLive(t);
     if (t) {
@@ -1484,7 +1528,6 @@ const PLAN_FILE_RE = /^(hunt_plan_|hunt_results_|attack_layer_|vuln_report_|emul
 const LINK_NAMES = { vscode: "VS Code", obsidian: "Obsidian" };
 async function refreshPlans() {
   try { S.plans = await api("/api/plans"); } catch (e) { return; }
-  labelOpenButtons();
   if (S.insp.open && !S.insp.thread) renderInspSoon();
 }
 function planUrl(name, download) { return `/api/plans/${encodeURIComponent(name)}${download ? "?download=1" : ""}`; }
@@ -1510,7 +1553,6 @@ function openChoices(name) {
     end: e.default ? "default" : "", run: () => openOnHost(name, e) }));
   return (P.links || []).map((k) => ({ key: "link:" + k, label: LINK_NAMES[k] || k, end: "on your computer", run: () => openLink(k, name) }));
 }
-function preferredChoice(choices) { const k = pref("editor", ""); return choices.find((c) => c.key === k) || choices.find((c) => c.isDefault) || choices[0] || null; }
 async function openOnHost(name, e) {
   try { await api(`/api/plans/${encodeURIComponent(name)}/open`, { editor: e.id }); toast(`Opening ${name} in ${e.name}`); }
   catch (err) { toast(err.message, true); }
@@ -1530,7 +1572,7 @@ async function viewPlan(name) {
 }
 function fileMenu(name) {
   const items = openChoices(name).map((c) => ({ icon: "external", label: `Open in ${c.label}`, end: c.end,
-    run: () => { setPref("editor", c.key); labelOpenButtons(); c.run(); } }));
+    run: c.run }));
   const why = S.plans && !S.plans.host.available ? S.plans.host.why : "";
   if (why && S.plans.links && S.plans.links.length) items.push({ icon: "alert", label: `Not on the host: ${why}`, disabled: true, run: () => {} });
   if (items.length) items.push("-");
@@ -1540,11 +1582,14 @@ function fileMenu(name) {
     { icon: "copy", label: "Copy path", end: planPath(name).length > 46 ? "…" + planPath(name).slice(-45) : planPath(name), run: () => copyText(planPath(name)) });
   return items;
 }
-function openLabel(name) { const c = preferredChoice(openChoices(name)); return c ? `Open in ${c.label}` : "Open"; }
-function labelOpenButtons() { for (const b of document.querySelectorAll("button[data-plan]")) b.lastChild.textContent = openLabel(b.dataset.plan); }
+// "Open": on the host, the system asks which app to use; elsewhere the browser downloads it and offers to open it.
+function openAsk(name) {
+  if (S.plans && S.plans.host.available) openOnHost(name, { id: "ask", name: "the app you choose" });
+  else downloadPlan(name);
+}
 function planActions(name, withView = true) {
-  const main = el("button", { type: "button", class: "btn btn-sm btn-primary", "data-plan": name, title: "Open it in your editor",
-    onclick: () => { const c = preferredChoice(openChoices(name)); if (c) c.run(); else viewPlan(name); } }, icon("external", 14), document.createTextNode(openLabel(name)));
+  const main = el("button", { type: "button", class: "btn btn-sm btn-primary", title: "Open it in an app you choose",
+    onclick: () => openAsk(name) }, icon("external", 14), "Open");
   const caret = el("button", { type: "button", class: "btn btn-sm btn-primary split-caret", "aria-label": "Open with…", title: "Open with…",
     onclick: (e) => openMenu(e.currentTarget, fileMenu(name)) }, icon("chevD", 14));
   return [el("span", { class: "split" }, main, caret),
