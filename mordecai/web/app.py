@@ -51,7 +51,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from .. import NAME, __version__, docx, editors, huntplans, localtools, reports, rulesets, service
+from .. import NAME, __version__, build, docx, editors, huntplans, localtools, reports, rulesets, service
 from . import account
 from ..agent import BudgetExceeded, Harness
 from ..audit import verify
@@ -108,6 +108,7 @@ class Dashboard:
         self.login_failures: dict[str, list[float]] = {}
         ui = cfg.raw.get("dashboard") or {}
         self.ui = {"consent_text": str(ui.get("consent_text") or "").strip()}
+        self.build = build()  # the code this process loaded: a later git pull shows only after a restart
         self.idle_s = float(ui.get("session_idle_hours", 12)) * 3600
         self.max_s = float(ui.get("session_max_hours", 12)) * 3600  # absolute: a busy session still ends
         self.bind_client = ui.get("session_bind_client", True) is not False
@@ -603,7 +604,7 @@ class Dashboard:
                           for sa in h.subagents.values()],
             "telemetry": self.telemetry,
             "live": self.live,
-            "ui": {"name": NAME, "version": __version__},
+            "ui": {"name": NAME, "version": __version__, "build": self.build},
             "skills": h.skills.stats(),
             "learning": self.learning_counts(),
             "memory": h.memory.stats(),

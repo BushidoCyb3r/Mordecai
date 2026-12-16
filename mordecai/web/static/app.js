@@ -558,6 +558,7 @@ function renderStatus() {
   if (total) s.append(el("span", { class: up < total ? "bad" : "", text: `Connectors ${up}/${total}` }));
   s.append(el("span", { class: S.pending.size ? "bad" : "", text: S.pending.size ? `${plural(S.pending.size, "approval")} waiting` : "No approvals waiting" }));
   if (S.audit) s.append(el("span", { class: S.audit.verified ? "good" : "bad", text: S.audit.verified ? "Audit chain verified" : "Audit chain broken" }));
+  if (st.ui) s.append(el("span", { class: "mono", title: "The Mordecai build this dashboard is running", text: `${st.ui.name} ${st.ui.build || "v" + st.ui.version}` }));
 }
 function renderComposerState() {
   const st = S.st; if (!st) return;
@@ -2083,7 +2084,8 @@ const PAGES = {
       el("span", { class: "label", text: "Case" }), el("span", { text: st.case.id }),
       el("span", { class: "label", text: "Posture" }), el("span", { text: st.posture.toUpperCase() + " (set at start with --posture)" }),
       el("span", { class: "label", text: "Session" }), el("span", { class: "mono", text: st.session }),
-      el("span", { class: "label", text: "Version" }), el("span", { text: `${st.ui.name} ${st.ui.version}` })));
+      el("span", { class: "label", text: "Version" }), el("span", {}, `${st.ui.name} ${st.ui.version}`,
+        st.ui.build && st.ui.build !== `v${st.ui.version}` ? el("span", { class: "mono muted", text: ` (build ${st.ui.build})` }) : null)));
     try { root.append(runSettings(await api("/api/settings/startup"))); } catch (e) { root.append(el("div", { class: "empty", text: "Could not load the posture, address and case settings: " + e.message })); }
     root.append(agentModels(st), modelSettings(st));
     root.append(el("h2", { css: { fontSize: "15px" }, text: "Keyboard shortcuts" }), shortcutsTable());

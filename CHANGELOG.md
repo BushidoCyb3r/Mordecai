@@ -1,0 +1,43 @@
+# Changelog
+
+What changed in each release of Mordecai. Every pull request adds its change under **Unreleased**; a release renames
+that section to its version and date (see *Making a release* in the README). The dashboard's status bar and Settings
+page show the build that is running.
+
+## [Unreleased]
+
+## [0.3.0] - 2026-12-16
+
+### Added
+- Dashboard: messages sent while Mordecai works are queued and sent when the run ends, instead of stopping it.
+- Dashboard: plans and reports have a plain **Open** button; the system asks which app to open the file with.
+- Connectors page: a **Local tools** section (each forensic program on this host, what it is for, installed or how to
+  get it) and a table of the rules and data sets the tools read.
+- Dashboard: the running build (release tag and commit) in the status bar and on the Settings page.
+- capa: its library signatures are a rule set (`capa-sigs`), fetched once at install and carried in air-gap bundles.
+- Sigma: agents search the community rules on this host and use one by its id; every fitting result is back-tested,
+  and a zero names the query's fields that have no data. The core+ package (medium rules too); chainsaw honors
+  `min_level`.
+- Living-off-the-land: LOLBAS, GTFOBins and LOOBins kept on this host with a lookup tool; LOTL hunting skills
+  and rules in the agent prompts, the planner and two playbooks.
+- Agents: lessons the team kept relearning are now in their prompts.
+- Volatility: names the missing Windows symbol tables, and keeps hand-added ones.
+
+### Fixed
+- capa never ran: the pip package ships no library signatures and capa refused to start without them.
+- FLOSS never ran: its `--only` option swallowed the sample path.
+- Sigma back-test: names the endpoint index when the Security Onion default finds nothing.
+- MemProcFS was missing from `mordecai local-tools status`.
+
+### Changed
+- Pins: hayabusa 4.5.1, chainsaw 2.18.1.
+
+## [0.2.1] - 2026-12-04
+
+### Added
+- Tests on GitHub for every pull request, Dependabot, a weekly check of the local tool pins, rule-set age in
+  `rules status` and `doctor`, and tagged releases.
+
+## [0.2.0] - 2026-12-04
+
+First tagged release.

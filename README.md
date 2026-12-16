@@ -778,9 +778,13 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md): privately, through Gi
 - **Rules and reference data on a host:** `mordecai rules status` and `doctor` name the sets older than their
   `refresh_days` in `config/rules.yaml` (ATT&CK 90 days; YARA, Sigma, nuclei templates, LOLBAS, GTFOBins, LOOBins 30).
   Fetch them again or import a newer bundle. This compares dates only: nothing is looked up on the network.
-- **Making a release:** bump `__version__` in `mordecai/__init__.py` (the package version comes from there) in the
-  pull request; once it is merged, tag that commit and publish it:
-  `git tag -a v0.2.1 -m "Mordecai 0.2.1" && git push origin v0.2.1 && gh release create v0.2.1 --notes "..."`.
+- **Changelog:** every pull request adds a line under *Unreleased* in `CHANGELOG.md`.
+- **Making a release:** in the pull request, bump `__version__` in `mordecai/__init__.py` (the package version comes
+  from there) and rename *Unreleased* in `CHANGELOG.md` to that version and date (a test checks the two agree). Once
+  it is merged, tag that commit and publish it with its changelog section as the notes:
+  `git tag -a v0.3.0 -m "Mordecai 0.3.0" && git push origin v0.3.0 && gh release create v0.3.0 --notes "..."`.
+- **Which build is running:** the dashboard's status bar and Settings page show it (`v0.3.0`, or
+  `v0.3.0-2-gabc1234` two commits after that release; `-dirty` with local edits).
 
 ## Known limits / next steps
 
