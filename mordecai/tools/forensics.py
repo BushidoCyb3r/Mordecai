@@ -448,10 +448,10 @@ class Forensics:
                     max_per_type: int = 300) -> str:
         """FLOSS: decoded, stack and tight strings (obfuscated strings plain `strings` misses)."""
         p = self.jail.check(path)
-        argv = [self._which("floss"), "-j", "-n", str(int(min_length))]
+        argv = [self._which("floss"), "-q", "-j", "-n", str(int(min_length))]  # -q: no progress text around the JSON
         if not include_static:
             argv += ["--only", "decoded", "stack", "tight"]
-        out = await self._run(argv + [str(p)], timeout=3600)
+        out = await self._run(argv + ["--", str(p)], timeout=3600)  # --: --only takes a list and would eat the path
         try:
             data = json.loads(out[out.index("{"):]) if "{" in out else json.loads(out)
         except (json.JSONDecodeError, ValueError):

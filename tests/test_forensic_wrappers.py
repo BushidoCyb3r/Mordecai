@@ -101,7 +101,12 @@ print('Processed 2 files')
 
 def test_floss_standin(fx):
     f, ev, fake_bin, _ = fx
-    script(fake_bin / "floss", """import json
+    # parses its arguments the way FLOSS does: --only takes a list, so the sample must come after --
+    script(fake_bin / "floss", """import argparse, json
+p = argparse.ArgumentParser()
+p.add_argument("-n", type=int); p.add_argument("-j", action="store_true"); p.add_argument("-q", action="store_true")
+p.add_argument("--only", nargs="+", choices=["static", "stack", "tight", "decoded"]); p.add_argument("sample")
+assert p.parse_args().sample.endswith("s.exe")
 print('INFO: floss: extracting static strings')
 print(json.dumps({"metadata": {}, "strings": {"decoded_strings": [{"string": "http://185.220.101.47/beacon"}],
   "stack_strings": [{"string": "cmd.exe /c whoami"}], "tight_strings": [{"string": "VirtualAlloc"}]}}))
