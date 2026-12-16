@@ -157,6 +157,7 @@ def test_status_says_how_to_get_each_missing_program(tmp_path, monkeypatch, pm, 
     monkeypatch.setattr(localtools.importlib.util, "find_spec", lambda name: None)
     rows = {n: (found, how) for n, found, how in localtools.status(cfg)}
     assert rows["file"] == ("/usr/bin/file", "") and rows["memprocfs"] == ("", "scripts/install.sh --forensics (into .venv)")
+    assert rows["yara-python"][0] == ""
     assert set(rows) <= set(localtools.WHAT)  # every listed program says what it is for
     assert rows["yara"][1].startswith(f"{pm} install yara") and rows["capa"][1].startswith("scripts/install.sh --forensics")
     assert rows["hayabusa"][1] == "optional download, if your organization allows it: mordecai local-tools fetch hayabusa"

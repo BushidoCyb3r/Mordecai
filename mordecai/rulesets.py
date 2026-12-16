@@ -246,28 +246,30 @@ def _write(into: Path, rel: PurePosixPath, src: Any) -> None:
 
 def _extract(archive: Path, fmt: str, into: Path, strip: str = "", under: str = "") -> int:
     """Regular files only (no links, devices or paths that climb out); `under`: only members below this folder."""
+    top = PurePosixPath(under).parts if under else ()
+
+    def keep(name: str) -> PurePosixPath | None:
+        rel = _member(name, strip)
+        if rel is None or rel.parts[:len(top)] != top:  # equal: a one-file set (a bundle's attack JSON)
+            return None
+        return PurePosixPath(*rel.parts[len(top):])
+
     n = 0
     if fmt == "zip":
         with zipfile.ZipFile(archive) as z:
             for info in z.infolist():
                 if info.is_dir() or stat.S_ISLNK(info.external_attr >> 16):
                     continue
-                if (rel := _member(info.filename, strip)) is not None:
+                if (rel := keep(info.filename)) is not None:
                     with z.open(info) as src:
                         _write(into, rel, src)
                     n += 1
         return n
     with tarfile.open(archive, "r:*") as tf:
         for m in tf:
-            if not m.isfile():
-                continue
-            rel = _member(m.name, strip)
-            if rel is None or (under and rel.parts[:len(PurePosixPath(under).parts)] != PurePosixPath(under).parts):
-                continue
-            if under:
-                rel = PurePosixPath(*rel.parts[len(PurePosixPath(under).parts):])
-            _write(into, rel, tf.extractfile(m))
-            n += 1
+            if m.isfile() and (rel := keep(m.name)) is not None:
+                _write(into, rel, tf.extractfile(m))
+                n += 1
     return n
 
 
@@ -335,7 +337,7 @@ def fetch(data: Path, name: str, spec: dict[str, Any], transport: Any = None,
                 continue
             into = built / PurePosixPath(url.split("?")[0]).name.split(".")[0] if len(items) > 1 else built
             progress.note("extracting")
-            if not _extract(got, fmt, into, str(item.get("strip") or "")):
+            if not _extract(got, fmt, into, str(item.get("strip") or ""), str(item.get("under") or "")):
                 raise ValueError(f"{url}: no files in the archive")
         if spec.get("bin"):
             pattern = str(spec["bin"]).replace("{version}", str(spec.get("version", "")))

@@ -52,6 +52,24 @@ def test_fetch_installs_a_set_once_and_replaces_it_whole(tmp_path):
     assert [p.name for p in (data / "rules/yara").rglob("*.yar")] == ["three.yar"]
 
 
+def test_under_keeps_one_folder_of_the_archive(tmp_path):
+    import tarfile
+    files = {"capa-10.0.0/sigs/1.sig": "a", "capa-10.0.0/sigs/x/2.sig": "b", "capa-10.0.0/capa/main.py": "x",
+             "capa-10.0.0/sigsX/no.sig": "x"}
+    tgz = tmp_path / "capa.tar.gz"
+    with tarfile.open(tgz, "w:gz") as tf:
+        for name, body in files.items():
+            (tmp_path / "f").write_text(body)
+            tf.add(tmp_path / "f", name)
+    for src in (tgz, make_zip(tmp_path / "capa.zip", files)):
+        data = tmp_path / f"data-{src.suffix}"
+        rulesets.fetch(data, "capa-sigs", {"url": str(src), "dest": "rules/capa-sigs", "strip": "*", "under": "sigs"})
+        got = sorted(p.relative_to(data / "rules/capa-sigs").as_posix() for p in (data / "rules/capa-sigs").rglob("*") if p.is_file())
+        assert got == ["1.sig", "x/2.sig"]
+    spec = rulesets.sources(ROOT / "config")["capa-sigs"]  # the shipped set follows the installed capa
+    assert "{capa}" in spec["url"] and spec["under"] == "sigs"
+
+
 def test_attack_is_checked_before_it_replaces_anything(tmp_path):
     data, good, bad = tmp_path / "data", tmp_path / "good.json", tmp_path / "bad.json"
     good.write_text(json.dumps(ATTACK))

@@ -14,6 +14,7 @@
 # url: https://..., an internal mirror, or a path on this host (a mounted share). {capa} is replaced by the
 # installed flare-capa version, so the rules match the capa that reads them.
 # format: zip | tar.gz | file (default: from the url). strip: drop this top-level folder of the archive (glob).
+# under: keep only this folder of the archive (after strip), e.g. sigs.
 # dest: where it goes, under data/. default: the answer Enter gives in the installer.
 # timeout: seconds the whole download may take (default 1800). A download with no byte for 60 s fails sooner. On a
 # slow link raise it in config/rules.local.yaml, e.g.  sets: {volatility-windows: {timeout: 7200}}
@@ -56,6 +57,16 @@ sets:
     strip: "*"
     dest: rules/capa
     size: a few MB
+    license: Apache-2.0
+    default: true
+  capa-sigs:
+    what: capa library signatures matching the installed capa (pip flare-capa ships none, and capa will not run
+      without them) - local_capa. Needs capa installed first; without it the set is passed over
+    url: https://github.com/mandiant/capa/archive/refs/tags/v{capa}.tar.gz
+    strip: "*"
+    under: sigs
+    dest: rules/capa-sigs
+    size: about 21 MB download, 15 MB kept
     license: Apache-2.0
     default: true
   lolbas:

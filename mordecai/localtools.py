@@ -19,7 +19,8 @@ KIND = "local-tools"
 # What each program is for, shown on the dashboard's Connectors page.
 WHAT = {
     "file": "identify file types by content", "strings": "pull readable text out of binaries",
-    "yara": "scan files with YARA rules", "volatility": "Volatility 3 - memory image analysis",
+    "yara": "scan files with YARA rules", "yara-python": "YARA scanning inside Mordecai, when the yara program is missing",
+    "volatility": "Volatility 3 - memory image analysis",
     "memprocfs": "MemProcFS - memory image analysis as a file system (processes, netstat, findevil, timelines)",
     "tshark": "read packet captures (PCAP)", "zeek": "network logs from packet captures (Security Onion has it)",
     "capa": "what a program can do (capabilities from its code)", "exiftool": "file metadata (read-only)",
@@ -75,11 +76,13 @@ def status(cfg: Any) -> list[tuple[str, str, str]]:
             how = "; ".join([*([f"{pm} install {pkg[pm]}"] if pm and pkg.get(pm) else []), *([pkg["note"]] if pkg.get("note") else [])])
             how = how or f"install it on PATH, or set forensics.binaries.{name} in config/harness.yaml"
         rows.append((name, found, how))
-    # MemProcFS is a Python module the forensic tools import (in forensics.memprocfs_python, else this interpreter)
-    mp = str(f.get("memprocfs_python") or "")
-    spec = None if mp else importlib.util.find_spec("memprocfs")
-    found = (mp if Path(mp).exists() else "") if mp else (spec.origin or "memprocfs") if spec else ""
-    rows.append(("memprocfs", found, "" if found else "scripts/install.sh --forensics (into .venv)"))
+    # Python modules the forensic tools import: MemProcFS (in forensics.memprocfs_python, else this interpreter), and
+    # yara-python, which local_yara_scan uses when the yara program is missing
+    for name, module in (("memprocfs", "memprocfs"), ("yara-python", "yara")):
+        mp = str(f.get("memprocfs_python") or "") if name == "memprocfs" else ""
+        spec = None if mp else importlib.util.find_spec(module)
+        found = (mp if Path(mp).exists() else "") if mp else (spec.origin or module) if spec else ""
+        rows.append((name, found, "" if found else "scripts/install.sh --forensics (into .venv)"))
     return rows
 
 

@@ -133,6 +133,7 @@ def test_plans_endpoints(tmp_path, monkeypatch):
 
         lt = {t["name"]: t for t in c.get("/api/local-tools").json()["tools"]}  # the Connectors page's local tools
         assert lt["volatility"]["what"] and "memprocfs" in lt and set(lt["file"]) == {"name", "found", "how", "what"}
+        assert all(set(x) == {"name", "what", "installed"} for x in c.get("/api/local-tools").json()["sets"])
         d = c.get("/api/plans").json()
         assert d["folder"] == str(h.hunt_plans_dir) and d["links"] == ["vscode", "obsidian"]
         f = d["files"][0]

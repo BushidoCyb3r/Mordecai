@@ -226,3 +226,17 @@ def test_plaso_date_filter_cannot_become_an_option(fx):
     runs = [json.loads(line) for line in out.splitlines() if line.startswith("{")]
     assert len(runs) == 2 and runs[1]["argv"][-1] == "date > '2026-01-01 00:00:00'"
     assert all(Path(r["cwd"]).parent == f.case.artifacts.resolve() for r in runs)
+
+
+def test_capa_gets_its_signatures(fx):
+    f, ev, fake_bin, tmp = fx
+    sample = ev / "s.exe"
+    sample.write_bytes(b"MZ")
+    # stand-in capa: without -s it fails the way pip capa does; with it, it prints the JSON report
+    script(fake_bin / "capa", "import sys, json\n"
+           "if '-s' not in sys.argv: print(\"Using default signature path, but it doesn't exist.\"); sys.exit(1)\n"
+           "print(json.dumps({'meta': {'analysis': {'format': 'pe', 'arch': 'i386', 'os': 'windows'}}, 'rules': {}}))\n")
+    f.capa_rules, f.capa_sigs = "", ""
+    assert "mordecai rules fetch capa-sigs" in asyncio.run(f.capa(str(sample)))
+    f.capa_sigs = str(tmp / "sigs")
+    assert json.loads(asyncio.run(f.capa(str(sample))))["format"] == "pe"

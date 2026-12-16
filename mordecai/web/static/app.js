@@ -2050,6 +2050,14 @@ const PAGES = {
           el("td", { class: "mono", text: t.name }), el("td", { class: "small", text: t.what }),
           el("td", {}, el("span", { class: "chip" + (t.found ? " ok" : ""), text: t.found ? "installed" : "not installed" })),
           el("td", { class: "mono small", css: { wordBreak: "break-all" }, text: t.found || t.how })))))));
+    const sets = lt.sets || [];
+    root.append(el("h2", { class: "sec-title", css: { marginTop: "8px" }, text: `Rules and data the tools read · ${sets.filter((x) => x.installed).length} of ${sets.length} installed` }),
+      el("p", { class: "muted small", text: "Fetched once into data/, never at run time. Get a missing one with mordecai rules fetch NAME (air-gapped: import a rules bundle)." }),
+      el("div", { class: "table-box" }, el("table", { class: "list" },
+        el("thead", {}, el("tr", {}, ["Set", "What it is", "Status"].map((h) => el("th", { text: h })))),
+        el("tbody", {}, sets.map((x) => el("tr", {},
+          el("td", { class: "mono", text: x.name }), el("td", { class: "small", text: x.what }),
+          el("td", {}, el("span", { class: "chip" + (x.installed ? " ok" : ""), text: x.installed ? "installed" : "not installed" }))))))));
     const onb = await api("/api/tools/onboarded");
     root.append(el("h2", { class: "sec-title", css: { marginTop: "8px" }, text: "Onboarded tools" }));
     if (!onb.tools.length) {

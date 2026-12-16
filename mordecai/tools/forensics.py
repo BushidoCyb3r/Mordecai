@@ -148,6 +148,7 @@ class Forensics:
         self.sigma_rules_dir = cfg.get("sigma_rules_dir", "")
         self.lotl_dir = cfg.get("lotl_dir", "")
         self.capa_rules = cfg.get("capa_rules_dir", "")
+        self.capa_sigs = cfg.get("capa_sigs_dir", "")
         self.vol_symbols = cfg.get("volatility_symbols_dir", "")
         self.vol_local = cfg.get("volatility_local_symbols_dir", "")  # tables added by hand; `rules fetch` never replaces it
         self._vol_offline: bool | None = None  # does this Volatility have --offline (2.4+)? asked once
@@ -417,10 +418,14 @@ class Forensics:
         argv = [self._which("capa"), "-q", "-j", "-f", file_format]
         if self.capa_rules:
             argv += ["-r", self.capa_rules]
+        if self.capa_sigs:
+            argv += ["-s", self.capa_sigs]
         out = await self._run(argv + [str(p)], timeout=1800)
         try:
             data = json.loads(out)
         except json.JSONDecodeError:
+            if "signature path" in out:
+                out += "\n[capa's library signatures are not installed: mordecai rules fetch capa-sigs]"
             return out  # error text from capa (e.g. unsupported format / missing rules)
         dest = self._outdir("capa") / "capa.json"
         dest.write_text(out)
