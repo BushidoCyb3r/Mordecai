@@ -2023,7 +2023,7 @@ const PAGES = {
   },
   async connectors(root) {
     const tools = await api("/api/tools");
-    root.append(pageHead("Connectors", "MCP servers the harness launched for this session, and the tools each one gave the team. Configure them in config/harness.yaml."));
+    root.append(pageHead("Connectors", "MCP servers the harness launched for this session, and the tools each one gave the team. Configure them in config/harness.yaml. Below them: the local forensic programs on this host, and tools you onboarded."));
     const grid = el("div", { class: "grid-cards" });
     const names = Object.keys(S.st.connectors || {});
     if (!names.length) root.append(el("div", { class: "empty", text: "No connectors are enabled in harness.yaml." }));
@@ -2040,6 +2040,16 @@ const PAGES = {
             el("div", { css: { display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px" } }, el("span", { class: "tier " + t.tier, text: t.tier }), el("span", { class: "mono ellipsis", title: t.description, text: t.name.split("__")[1] || t.name }))))) : null));
     }
     root.append(grid);
+    const lt = await api("/api/local-tools");
+    const have = lt.tools.filter((t) => t.found).length;
+    root.append(el("h2", { class: "sec-title", css: { marginTop: "8px" }, text: `Local tools · ${have} of ${lt.tools.length} installed` }),
+      el("p", { class: "muted small", text: "Programs on this host that the forensic agents run themselves: no connector needed. Mordecai installs none of them by itself; mordecai local-tools status gives the same list." }),
+      el("div", { class: "table-box" }, el("table", { class: "list" },
+        el("thead", {}, el("tr", {}, ["Tool", "Used for", "Status", "Where, or how to get it"].map((h) => el("th", { text: h })))),
+        el("tbody", {}, lt.tools.map((t) => el("tr", {},
+          el("td", { class: "mono", text: t.name }), el("td", { class: "small", text: t.what }),
+          el("td", {}, el("span", { class: "chip" + (t.found ? " ok" : ""), text: t.found ? "installed" : "not installed" })),
+          el("td", { class: "mono small", css: { wordBreak: "break-all" }, text: t.found || t.how })))))));
     const onb = await api("/api/tools/onboarded");
     root.append(el("h2", { class: "sec-title", css: { marginTop: "8px" }, text: "Onboarded tools" }));
     if (!onb.tools.length) {

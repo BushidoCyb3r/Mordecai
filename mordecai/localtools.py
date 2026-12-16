@@ -6,6 +6,7 @@ for one (`mordecai local-tools fetch NAME`), pinned to a version and SHA-256, ne
 
 from __future__ import annotations
 
+import importlib.util
 import shutil
 from pathlib import Path
 from typing import Any, Callable
@@ -15,6 +16,21 @@ from .config import load_yaml
 from .tools.forensics import DEFAULT_BINARIES
 
 KIND = "local-tools"
+# What each program is for, shown on the dashboard's Connectors page.
+WHAT = {
+    "file": "identify file types by content", "strings": "pull readable text out of binaries",
+    "yara": "scan files with YARA rules", "volatility": "Volatility 3 - memory image analysis",
+    "memprocfs": "MemProcFS - memory image analysis as a file system (processes, netstat, findevil, timelines)",
+    "tshark": "read packet captures (PCAP)", "zeek": "network logs from packet captures (Security Onion has it)",
+    "capa": "what a program can do (capabilities from its code)", "exiftool": "file metadata (read-only)",
+    "hayabusa": "Windows event log (EVTX) timelines", "chainsaw": "Windows event log (EVTX) hunting with Sigma rules",
+    "log2timeline": "plaso - super-timelines from disk images", "psort": "plaso - sort and export a timeline",
+    "bulk_extractor": "carve emails, URLs, card numbers and more from raw data",
+    "floss": "decode obfuscated strings in malware", "sigma": "convert Sigma rules into SIEM queries",
+    "dotnet": ".NET runtime for the EZ tools", "fls": "The Sleuth Kit - list files in a disk image",
+    "aleapp": "Android phone extractions", "ileapp": "iPhone extractions",
+    "ez-tools": "Eric Zimmerman's Windows artifact parsers (registry, prefetch, LNK, ...)",
+}
 NOTICE = ("These are third-party programs. Fetch only the ones your organization allows on this host; every answer "
           "defaults to no.")
 
@@ -59,6 +75,11 @@ def status(cfg: Any) -> list[tuple[str, str, str]]:
             how = "; ".join([*([f"{pm} install {pkg[pm]}"] if pm and pkg.get(pm) else []), *([pkg["note"]] if pkg.get("note") else [])])
             how = how or f"install it on PATH, or set forensics.binaries.{name} in config/harness.yaml"
         rows.append((name, found, how))
+    # MemProcFS is a Python module the forensic tools import (in forensics.memprocfs_python, else this interpreter)
+    mp = str(f.get("memprocfs_python") or "")
+    spec = None if mp else importlib.util.find_spec("memprocfs")
+    found = (mp if Path(mp).exists() else "") if mp else (spec.origin or "memprocfs") if spec else ""
+    rows.append(("memprocfs", found, "" if found else "scripts/install.sh --forensics (into .venv)"))
     return rows
 
 

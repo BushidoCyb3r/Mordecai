@@ -51,7 +51,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from .. import NAME, __version__, docx, editors, huntplans, reports, service
+from .. import NAME, __version__, docx, editors, huntplans, localtools, reports, service
 from . import account
 from ..agent import BudgetExceeded, Harness
 from ..audit import verify
@@ -817,6 +817,11 @@ def create_app(dash: Dashboard) -> Starlette:
         lines = path.read_text(encoding="utf-8").splitlines()[-limit:]
         return JSONResponse({"verified": ok, "message": msg, "records": [json.loads(x) for x in lines][::-1]})
 
+    async def local_tools(request: Request) -> Response:
+        rows = await asyncio.to_thread(localtools.status, dash.harness.cfg)
+        return JSONResponse({"tools": [{"name": n, "found": found, "how": how, "what": localtools.WHAT.get(n, "")}
+                                       for n, found, how in rows]})
+
     async def tools(request: Request) -> Response:
         h = dash.harness
         rows = []
@@ -1210,6 +1215,7 @@ def create_app(dash: Dashboard) -> Starlette:
         Route("/api/memory", guard(memory_list)),
         Route("/api/audit", guard(audit)),
         Route("/api/tools", guard(tools)),
+        Route("/api/local-tools", guard(local_tools)),
         Route("/api/report", guard(report)),
         Route("/api/plans", guard(plans)),
         Route("/api/plans/{name}", guard(plan_file)),
