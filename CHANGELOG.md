@@ -6,6 +6,9 @@ page show the build that is running.
 
 ## [Unreleased]
 
+### Removed
+- The local Zeek tool (`local_zeek`) and Zeek in the local tools list: Zeek's logs come from Security Onion.
+
 ## [0.3.0] - 2026-12-16
 
 ### Added

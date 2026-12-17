@@ -34,7 +34,7 @@ and the expert team **writes, scores and revises its own skills** as it works.
      | security_onion  splunk   | volatility memprocfs     | IOCs timeline findings     |
      | elastic  velociraptor    | zimmerman tools  sigma   | evidence chain of custody  |
      | misp  opencti  archer    | capa floss yara tshark   | memory + skills (SQLite)   |
-     | + any 3rd-party MCP      | zeek plaso aleapp ileapp | chat history (kept)        |
+     | + any 3rd-party MCP      | plaso aleapp ileapp      | chat history (kept)        |
      +--------------------------+--------------------------+---------------------------+
                   model profiles: vLLM / Ollama / llama.cpp / gateway / Anthropic ...
 ```
@@ -386,7 +386,7 @@ and a Velociraptor `investigator,api` client.
 | `local_capa` | capabilities mapped to ATT&CK and MBC, from parsed JSON | **real capa 10** |
 | `local_floss` | decoded, stack and tight strings | stand-in (FLOSS needs a compiler to install here) |
 | `local_leapp` | ALEAPP (Android) and iLEAPP (iOS); returns the artifacts found | stand-in |
-| `local_volatility`, `local_yara_scan`, `local_strings`, `local_tshark`, `local_zeek`, `local_evtx_hunt`, `local_plaso_timeline`, `local_exiftool`, `local_read_file`... | as named | |
+| `local_volatility`, `local_yara_scan`, `local_strings`, `local_tshark`, `local_evtx_hunt`, `local_plaso_timeline`, `local_exiftool`, `local_read_file`... | as named | |
 | `local_run` | allowlisted binaries (Sleuth Kit, bulk_extractor, ...) | |
 
 - No shell is ever used: every command is an argv list.

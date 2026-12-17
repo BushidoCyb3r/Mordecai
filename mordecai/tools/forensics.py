@@ -32,7 +32,7 @@ from .registry import Tool, schema
 
 DEFAULT_BINARIES = {
     "file": "file", "strings": "strings", "yara": "yara", "volatility": "vol", "tshark": "tshark",
-    "zeek": "zeek", "capa": "capa", "exiftool": "exiftool", "hayabusa": "hayabusa", "chainsaw": "chainsaw",
+    "capa": "capa", "exiftool": "exiftool", "hayabusa": "hayabusa", "chainsaw": "chainsaw",
     "log2timeline": "log2timeline.py", "psort": "psort.py", "bulk_extractor": "bulk_extractor",
     "floss": "floss", "sigma": "sigma", "dotnet": "dotnet",
 }
@@ -358,14 +358,6 @@ class Forensics:
                 argv += ["-e", f]
         return await self._run(argv)
 
-    async def zeek(self, pcap: str) -> str:
-        p = self.jail.check(pcap)
-        out = self._outdir("zeek")
-        res = await self._run([self._which("zeek"), "-C", "-r", str(p), "LogAscii::use_json=T"], cwd=out)
-        logs = sorted(x.name for x in out.glob("*.log"))
-        notice = (out / "notice.log").read_text()[:4000] if (out / "notice.log").exists() else "(no notice.log)"
-        return f"zeek logs in {out}: {logs}\n{res if 'ERROR' in res else ''}\n## notice.log (head)\n{notice}"
-
     async def evtx_hunt(self, evtx_path: str, min_level: str = "medium") -> str:
         p = self.jail.check(evtx_path)
         out = self._outdir("evtx_hunt")
@@ -682,7 +674,6 @@ class Forensics:
             Tool("local_pcap_stats", "Protocol hierarchy, IP conversations and endpoints for a PCAP (tshark).", schema({"pcap": S}, ["pcap"]), self.pcap_stats),
             Tool("local_tshark", "Query a PCAP with a Wireshark display filter, optionally extracting fields.",
                  schema({"pcap": S, "display_filter": S, "fields": L, "max_packets": I}, ["pcap"]), self.tshark),
-            Tool("local_zeek", "Process a PCAP with Zeek into JSON logs in the case artifacts dir.", schema({"pcap": S}, ["pcap"]), self.zeek),
             Tool("local_evtx_hunt", "Run Sigma-based hunting over Windows EVTX (hayabusa or chainsaw).",
                  schema({"evtx_path": S, "min_level": {"type": "string", "enum": ["informational", "low", "medium", "high", "critical"]}}, ["evtx_path"]), self.evtx_hunt),
             Tool("local_plaso_timeline", "Build a super-timeline with plaso (log2timeline + psort). Slow on large images. "

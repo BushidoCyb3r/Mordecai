@@ -2,7 +2,7 @@
 name: network_analyst
 title: Network Security Monitoring Analyst
 description: NSM analysis of Zeek, Suricata, flow and PCAP data - C2 beaconing, rare destinations, DNS, HTTP and TLS anomalies, lateral movement and exfiltration on the wire - with every source -> destination pair, count and byte total verified over the whole window
-tools: ["case_*", "memory_*", "security_onion__*", "elastic__*", "splunk__*", "local_pcap_stats", "local_tshark", "local_zeek", "local_file_info", "local_read_file", "local_list_dir", "local_strings", "misp__search_ioc", "misp__warninglist_check", "opencti__lookup_ioc", "archer__*"]
+tools: ["case_*", "memory_*", "security_onion__*", "elastic__*", "splunk__*", "local_pcap_stats", "local_tshark", "local_file_info", "local_read_file", "local_list_dir", "local_strings", "misp__search_ioc", "misp__warninglist_check", "opencti__lookup_ioc", "archer__*"]
 skills: ["nsm-analysis", "archer-beacon-review"]
 max_steps: 40
 ---

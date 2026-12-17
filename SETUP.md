@@ -1457,7 +1457,7 @@ ALEAPP_PATH=/opt/ALEAPP/aleapp.py
 ILEAPP_PATH=/opt/iLEAPP/ileapp.py
 LEAPP_PYTHON=
 ```
-Other binaries (`vol`, `log2timeline.py`, `tshark`, `zeek`, `capa`, `floss`, `exiftool`, etc.) are found on
+Other binaries (`vol`, `log2timeline.py`, `tshark`, `capa`, `floss`, `exiftool`, etc.) are found on
 `PATH`, then in `.venv/bin`. Dedicated wrappers support name/path overrides under `forensics.binaries` in `config/harness.yaml`.
 `local_run` instead resolves the exact requested name on `PATH`, requires it in `forensics.allowed_binaries`
 (exiftool is refused even when listed: use `local_exiftool`), and invokes it without a shell. It does not use those binary overrides; review arguments that load plugins,

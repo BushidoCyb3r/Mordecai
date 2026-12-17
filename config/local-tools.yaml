@@ -20,7 +20,6 @@ packages:   # key: the name in forensics.binaries (or a program local_run may st
   exiftool: {dnf: perl-Image-ExifTool, apt: libimage-exiftool-perl, note: "RHEL family: from EPEL"}
   fls: {dnf: sleuthkit, apt: sleuthkit, note: "The Sleuth Kit; RHEL family: from EPEL"}
   bulk_extractor: {apt: bulk-extractor, note: "RHEL family: not packaged; build it from github.com/simsong/bulk_extractor"}
-  zeek: {note: "not in most distributions' repositories: use the Zeek project's packages (docs.zeek.org)"}
   log2timeline: {note: "plaso: in its own Python environment (pip install plaso) or from the GIFT repository (plaso.readthedocs.io)"}
   psort: {note: "comes with plaso (log2timeline)"}
   dotnet: {dnf: dotnet-runtime-10.0, apt: dotnet-runtime-10.0, note: "for the EZ tools; if your release lacks .NET 10: learn.microsoft.com/dotnet/core/install/linux"}

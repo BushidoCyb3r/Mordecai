@@ -22,7 +22,7 @@ WHAT = {
     "yara": "scan files with YARA rules", "yara-python": "YARA scanning inside Mordecai, when the yara program is missing",
     "volatility": "Volatility 3 - memory image analysis",
     "memprocfs": "MemProcFS - memory image analysis as a file system (processes, netstat, findevil, timelines)",
-    "tshark": "read packet captures (PCAP)", "zeek": "network logs from packet captures (Security Onion has it)",
+    "tshark": "read packet captures (PCAP)",
     "capa": "what a program can do (capabilities from its code)", "exiftool": "file metadata (read-only)",
     "hayabusa": "Windows event log (EVTX) timelines", "chainsaw": "Windows event log (EVTX) hunting with Sigma rules",
     "log2timeline": "plaso - super-timelines from disk images", "psort": "plaso - sort and export a timeline",

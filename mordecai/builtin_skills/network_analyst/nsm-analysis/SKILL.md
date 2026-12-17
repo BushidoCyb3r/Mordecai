@@ -58,8 +58,7 @@ source: Mordecai built-in
 - An alert on a server's response and an alert on the request mean different things: say which it is.
 
 ## 5. PCAP
-Register it, then `local_pcap_stats` (conversations, protocols), `local_zeek` (the same logs as the grid), and
-`local_tshark` with display filters for what matters: HTTP requests and objects, DNS, TLS handshakes.
+Register it, then `local_pcap_stats` (conversations, protocols) and `local_tshark` with display filters for what matters: HTTP requests and objects, DNS, TLS handshakes.
 
 ## 6. Verify and record
 - Every pair, count and byte total in the report comes from a full-window aggregation.
