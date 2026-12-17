@@ -241,7 +241,8 @@ Each expert is a markdown file in `mordecai/experts/` containing a prompt and fr
 
 - **Spawning.** `subagent_spawn(expert, task, context, expected_output)` creates a subagent with an id
   (`SA-001`…), a scoped brief, and its own context window. The brief includes the relevant memories and
-  skills. Several spawns in one turn run in parallel, up to `orchestration.max_parallel`.
+  skills. Several spawns in one turn run in parallel, up to the dashboard's Settings > Subagents at once
+  (or `orchestration.max_parallel`); the rest wait their turn, in order.
 - **Follow-ups.** `subagent_message(id, message)` goes back to the same subagent with a follow-up, a
   correction or a related task. It still has its earlier work, even after a restart. `subagent_list`
   shows the roster.

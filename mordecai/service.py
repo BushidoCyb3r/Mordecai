@@ -39,6 +39,7 @@ STOP_TIMEOUT_S = 30
 
 # ---- settings ----------------------------------------------------------------------------------------
 STARTUP_KEYS = ("host", "case", "posture", "firewall", "model")  # start-up defaults (Settings: all but firewall; model: the picker)
+MAX_PARALLEL = 8  # the most subagents at once the Settings page offers
 CASE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 ALL, LOCAL = "0.0.0.0", "127.0.0.1"  # every interface (other devices can connect) | this host only
 
@@ -98,6 +99,24 @@ def save_expert_model(cfg: HarnessConfig, expert: str, model: str) -> None:
     data = _read_settings(cfg)
     data["expert_models"] = {**saved_expert_models(cfg), expert: model}
     _write_settings(cfg, data)
+
+
+def check_max_parallel(n: Any) -> int:
+    if type(n) is not int or not 1 <= n <= MAX_PARALLEL:
+        raise ValueError(f"subagents at once: a whole number from 1 to {MAX_PARALLEL}")
+    return n
+
+
+def saved_max_parallel(cfg: HarnessConfig) -> int | None:
+    """Subagents at once as chosen on the dashboard, else None. Overrides orchestration.max_parallel in harness.yaml."""
+    try:
+        return check_max_parallel(_read_settings(cfg).get("max_parallel"))
+    except ValueError:
+        return None
+
+
+def save_max_parallel(cfg: HarnessConfig, n: Any) -> None:
+    _write_settings(cfg, {**_read_settings(cfg), "max_parallel": check_max_parallel(n)})
 
 
 def validate_startup(values: dict[str, Any]) -> dict[str, str]:

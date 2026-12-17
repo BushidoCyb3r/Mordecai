@@ -360,7 +360,7 @@ function targetsOf(args) {
 }
 function statusChip(status, secs) {
   const map = { completed: ["chip ok", "Done"], blocked: ["chip warn", "Blocked"], needs_input: ["chip warn", "Needs input"],
-    failed: ["chip red", "Failed"], stopped: ["chip", "Stopped"], interrupted: ["chip warn", "Interrupted"], queued: ["chip", "Waiting for a slot"] };
+    failed: ["chip red", "Failed"], stopped: ["chip", "Stopped"], interrupted: ["chip warn", "Interrupted"], queued: ["chip", "Waiting its turn"] };
   if (status === "running") return el("span", { class: "spin", role: "img", "aria-label": "Running", title: "Running" });
   const [cls, label] = map[status] || ["chip", status || "Idle"];
   return el("span", { class: cls, text: label + (secs ? ` · ${fmtDur(secs)}` : "") });
@@ -822,6 +822,22 @@ function sub(id, patch) {
   if (patch) Object.assign(s, patch);
   return s;
 }
+const isActive = (s) => s.status === "running" || s.status === "queued";
+// Who holds a parallel slot and who waits in line for one, first in line first.
+function applyQueue(working, waiting, ts) {
+  S.subQueue = waiting;
+  for (const [ids, status] of [[working, "running"], [waiting, "queued"]]) for (const id of ids) {
+    const s = S.subs.get(id);
+    if (!s || !isActive(s) || s.status === status) continue;
+    s.status = status;
+    if (status === "running" && ts) s.started = ts;
+    if (s.step) setEnd(s.step, statusChip(status));
+  }
+}
+function queueText(s) {
+  const i = (S.subQueue || []).indexOf(s.id);
+  return "Waiting its turn" + (i < 0 ? "" : i === 0 ? " · next" : ` · number ${i + 1} in line`);
+}
 function isWaiting(s) {
   if (s.status !== "running") return false;
   for (const p of S.pending.values()) if (agentOf(p.why) === s.expert) return true;
@@ -847,13 +863,14 @@ function drawSubframe() {
   const f = S.ui.subframe;
   const subs = [...S.subs.values()].filter((s) => s.expert);
   if (!subs.length) { f.hidden = true; return; }
-  const running = subs.filter((s) => s.status === "running" || s.status === "queued");
+  const active = subs.filter(isActive), running = active.filter((s) => s.status === "running");
+  const queued = active.length - running.length;
   const waiting = running.filter(isWaiting);
   const interrupted = subs.filter((s) => s.status === "interrupted").length;
-  const done = subs.length - running.length - interrupted;
-  const open = S.subframeOpen === null ? running.length > 0 : S.subframeOpen;
+  const done = subs.length - active.length - interrupted;
+  const open = S.subframeOpen === null ? active.length > 0 : S.subframeOpen;
   const summary = [running.length - waiting.length ? `${running.length - waiting.length} running` : null,
-    waiting.length ? `${waiting.length} waiting for approval` : null, interrupted ? `${interrupted} interrupted` : null,
+    waiting.length ? `${waiting.length} waiting for approval` : null, queued ? `${queued} waiting ${queued === 1 ? "its" : "their"} turn` : null, interrupted ? `${interrupted} interrupted` : null,
     done ? `${done} finished` : null].filter(Boolean).join(" · ");
   clear(f).append(el("button", { type: "button", class: "step head" + (open ? " open" : ""), "aria-expanded": String(open),
     onclick: () => { S.subframeOpen = !open; renderSubframe(); } },
@@ -861,17 +878,18 @@ function drawSubframe() {
     el("span", { class: "detail", text: summary }), el("span", { class: "chev" }, icon(open ? "chevD" : "chevU", 14))));
   if (open) {
     const list = el("div", { class: "sub-list" });
-    const active = (s) => s.status === "running" || s.status === "queued";
-    const order = [...subs].sort((a, b) => active(b) - active(a) || b.id.localeCompare(a.id));
+    const rank = (s) => s.status === "running" ? 0 : s.status === "queued" ? 1 : 2;
+    const place = (s) => s.status === "queued" ? (S.subQueue || []).indexOf(s.id) : 0;
+    const order = [...subs].sort((a, b) => rank(a) - rank(b) || place(a) - place(b) || b.id.localeCompare(a.id));
     for (const s of order) list.append(subRow(s));
     f.append(list);
   }
   f.hidden = false;
 }
 function subRow(s) {
-  const run = s.status === "running" || s.status === "queued", wait = isWaiting(s);
-  const dot = run ? (wait ? "dot warn live" : "dot red live") : s.status === "completed" ? "dot ok" : s.status === "failed" ? "dot red" : "dot";
-  const act = run ? (wait ? "Waiting for your approval" : s.status === "queued" ? "Waiting for a free slot" : s.activity || "Working") : (s.report ? firstLine(s.report.summary, 140) : s.status);
+  const run = isActive(s), wait = isWaiting(s);
+  const dot = s.status === "queued" ? "dot" : run ? (wait ? "dot warn live" : "dot red live") : s.status === "completed" ? "dot ok" : s.status === "failed" ? "dot red" : "dot";
+  const act = run ? (wait ? "Waiting for your approval" : s.status === "queued" ? queueText(s) : s.activity || "Working") : (s.report ? firstLine(s.report.summary, 140) : s.status);
   s.actEl = el("span", { class: "act", text: act });
   return el("div", { class: "sub-row" },
     el("button", { type: "button", class: "open", title: s.task, onclick: () => openThread(s.id) },
@@ -982,11 +1000,11 @@ const H = {
   retro_start(d, ev) { newTurn("retro", null, ev.ts); },
   operation_resumed(d, ev) { newTurn("resume", d, ev.ts); },
   subagent_resumed(d, ev) {
-    const s = sub(d.id, { expert: d.expert, title: d.title, task: d.task || "", status: "running", started: ev.ts, ended: 0, activity: "Carrying on from where it stopped" });
+    const s = sub(d.id, { expert: d.expert, title: d.title, task: d.task || "", status: "queued", started: ev.ts, ended: 0, activity: "Carrying on from where it stopped" });
     s.seen = true;
     const t = ensureTurn(ev.ts); t.subs.add(d.id);
     s.step = addStep(t, { icon: "refresh", what: `Resumed ${d.id} · ${shortTitle(d.title)}`, detail: d.task || "", body: () => subStepBody(d.id) });
-    setEnd(s.step, statusChip("running"));
+    setEnd(s.step, statusChip("queued"));
     renderSubframeSoon();
   },
   delta(d, ev) { applyDelta(d.agent_id || d.agent, d, ev.seq); },
@@ -1016,23 +1034,27 @@ const H = {
     if (st.bodyEl) { clear(st.bodyEl).append(...toolDetail(st)); }
   },
   subagent_spawn(d, ev) {
-    const s = sub(d.id, { expert: d.expert, model: d.model || "", title: d.title, task: d.task, status: "running", started: ev.ts, ended: 0, report: null, activity: "Starting" });
+    const s = sub(d.id, { expert: d.expert, model: d.model || "", title: d.title, task: d.task, status: "queued", started: ev.ts, ended: 0, report: null, activity: "Starting" });
     s.seen = true;
     const t = ensureTurn(ev.ts); t.subs.add(d.id);
     s.step = addStep(t, { icon: "users", what: `Spawned ${d.id} · ${shortTitle(d.title)}`, detail: d.task, body: () => subStepBody(d.id) });
-    setEnd(s.step, statusChip("running"));
+    setEnd(s.step, statusChip("queued"));
     renderSubframeSoon(); renderHeader();
   },
   subagent_message(d, ev) {
-    const s = sub(d.id, { expert: d.expert, title: d.title, status: "running", started: ev.ts, ended: 0, activity: "Reading your follow-up" });
+    const s = sub(d.id, { expert: d.expert, title: d.title, status: "queued", started: ev.ts, ended: 0, activity: "Reading your follow-up" });
     s.seen = true;
     const t = ensureTurn(ev.ts); t.subs.add(d.id);
     const reflect = /^#\s*Reflection/.test(d.message || "");
     s.step = addStep(t, { icon: "chat", what: reflect ? `Asked ${d.id} to reflect on its skills` : `Followed up with ${d.id}`, detail: reflect ? shortTitle(d.title) : firstLine(d.message, 200),
       body: () => [el("div", { class: "label", text: "Message to the subagent" }), md(d.message)] });
-    setEnd(s.step, statusChip("running"));
+    setEnd(s.step, statusChip("queued"));
     s.events.push({ kind: "message", d, ts: ev.ts });
     renderSubframeSoon();
+  },
+  subagent_queue(d, ev) { // follows every spawn, follow-up and resume: who got a slot, who waits
+    applyQueue(d.working, d.waiting, ev.ts);
+    renderSubframeSoon(); if (S.insp.thread) renderInspSoon();
   },
   subagent_steer(d, ev) {
     subLog(d.id, "steer", d, ev.ts);
@@ -1041,7 +1063,7 @@ const H = {
   },
   subagent_report(d, ev) {
     S.live.delete(d.id);
-    const s = sub(d.id, { expert: d.expert, title: d.title, status: d.status, report: d, ended: ev.ts });
+    const s = sub(d.id, { expert: d.expert, title: d.title, status: d.status, report: d, ended: ev.ts, ...(d.seconds ? { started: ev.ts - d.seconds } : {}) });
     s.seen = true; s.events.push({ kind: "report", d, ts: ev.ts });
     if (s.step) setEnd(s.step, statusChip(d.status, d.seconds));
     const t = ensureTurn(ev.ts);
@@ -1269,10 +1291,13 @@ function applyState(st) {
     const s = sub(m.id);
     s.model = m.model || "";
     if (!s.seen) Object.assign(s, { expert: m.expert, title: m.title, task: m.task, status: m.status, report: m.last_report || null });
-    else if (["running", "queued"].includes(m.status) && ["running", "queued"].includes(s.status)) s.status = m.status;
+    else if (["running", "queued"].includes(m.status) && ["running", "queued"].includes(s.status)) {
+      s.status = m.status; if (s.step) setEnd(s.step, statusChip(m.status));
+    }
     // nothing is running: the server's status is final (a replayed feed shows a subagent cut off by a restart as running)
     if (m.status === "running" && m.elapsed !== null && m.elapsed !== undefined) s.started = Date.now() / 1000 - m.elapsed;
   }
+  S.subQueue = st.waiting_subagents || [];
   settleSubs(st);
   return prevCase !== JSON.stringify(st.case);
 }
@@ -1641,7 +1666,7 @@ async function caseReport(body) {
 }
 function downloadDocx(name) { clickLink(`/api/plans/${encodeURIComponent(name)}/docx`, name.replace(/\.md$/i, ".docx")); toast("Exporting to Word"); }
 function renderThread(box, s) {
-  const run = s.status === "running";
+  const run = isActive(s);
   box.append(el("div", { class: "insp-head" },
     el("button", { type: "button", class: "btn btn-ghost icon-btn", "aria-label": "Back to the case", title: "Back to the case", onclick: () => { S.insp.thread = null; renderInsp(); } }, icon("chevL")),
     el("div", { class: "t" }, el("strong", { text: `${s.id} · ${shortTitle(s.title)}` }),
@@ -2087,10 +2112,29 @@ const PAGES = {
       el("span", { class: "label", text: "Version" }), el("span", {}, `${st.ui.name} ${st.ui.version}`,
         st.ui.build && st.ui.build !== `v${st.ui.version}` ? el("span", { class: "mono muted", text: ` (build ${st.ui.build})` }) : null)));
     try { root.append(runSettings(await api("/api/settings/startup"))); } catch (e) { root.append(el("div", { class: "empty", text: "Could not load the posture, address and case settings: " + e.message })); }
-    root.append(agentModels(st), modelSettings(st));
+    root.append(parallelSettings(st), agentModels(st), modelSettings(st));
     root.append(el("h2", { css: { fontSize: "15px" }, text: "Keyboard shortcuts" }), shortcutsTable());
   },
 };
+/* ---------------------------------------------------------------- how many subagents work at the same time */
+function parallelSettings(st) {
+  const now = st.max_parallel, top = Math.max(now, st.max_parallel_top);
+  const sel = el("select", { class: "field", id: "max-parallel", "aria-describedby": "max-parallel-help" },
+    Array.from({ length: top }, (_, i) => el("option", { value: String(i + 1), disabled: i + 1 > st.max_parallel_top, text: String(i + 1) })));
+  sel.value = String(now);
+  sel.addEventListener("change", async () => {
+    sel.disabled = true;
+    try { await api("/api/settings/parallel", { max_parallel: Number(sel.value) }); toast(`Subagents at once: ${sel.value}`); }
+    catch (e) { toast(e.message, true); }
+    await refreshState(); renderPage("settings");
+  });
+  return el("section", { class: "card settings-sec", "aria-labelledby": "parallel-h" },
+    el("div", { class: "sec-head" }, el("h2", { id: "parallel-h", text: "Parallel work" })),
+    el("div", { class: "form-grid" },
+      el("label", { class: "label", for: "max-parallel", text: "Subagents at once" }),
+      el("div", {}, sel, el("div", { class: "muted small", id: "max-parallel-help", css: { marginTop: "6px" },
+        text: "The rest wait their turn and start in order as others finish. Use 1 or 2 for a model on a single machine. Applies at once, also during a run: if you lower it, subagents already at work finish first. One waiting for your approval keeps its place among the working ones. Kept for the next start." }))));
+}
 /* ---------------------------------------------------------------- which model Mordecai and each expert use */
 function agentModels(st) {
   const box = el("section", { class: "settings-sec" });
