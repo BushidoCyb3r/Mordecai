@@ -259,6 +259,52 @@ def test_stop_one_queued_subagent(tmp_path, monkeypatch):
     assert {s.status for s in dash.harness.subagents.values()} == {"stopped"}
 
 
+def test_queue_order_stop_in_line_and_live_limit(tmp_path, monkeypatch):
+    """Subagents beyond the limit wait in order; one stopped in line ends at once; a raised limit starts the next one
+    mid-run, a lowered one stops nobody; the choice is saved and wins over harness.yaml."""
+    cfg = load_config(write_config(tmp_path))
+    cfg.orchestration["max_parallel"] = 1
+    hang = HangingBackend({"lead": [("Four tasks.", [("subagent_spawn", {"expert": "endpoint_analyst", "task": f"ws0{i}"})
+                                                     for i in range(1, 5)])]}, EA)
+    dash, app = dashboard(cfg, monkeypatch, hang)
+
+    def status(st):
+        return {s["id"]: s["status"] for s in st["subagents"]}
+
+    with TestClient(app) as c:
+        login(c)
+        c.post("/api/message", json={"text": "go"}, headers=H)
+        st = poll_until(c, lambda st: len(st["waiting_subagents"]) == 3 and "running" in status(st).values())
+        assert st["waiting_subagents"] == ["SA-002", "SA-003", "SA-004"] and status(st)["SA-001"] == "running"
+
+        assert c.post("/api/subagents/SA-002/stop", json={}, headers=H).json()["ok"]
+        st = poll_until(c, lambda st: status(st)["SA-002"] == "stopped")  # while SA-001 still holds the only slot
+        assert status(st)["SA-001"] == "running" and st["waiting_subagents"] == ["SA-003", "SA-004"]
+
+        for bad in (0, 9, "2", True, 1.5, None):
+            assert c.post("/api/settings/parallel", json={"max_parallel": bad}, headers=H).status_code == 400, bad
+        assert c.post("/api/settings/parallel", json={"max_parallel": 2}).status_code == 403  # CSRF
+        assert c.post("/api/settings/parallel", json={"max_parallel": 2}, headers=H).json()["ok"]
+        st = poll_until(c, lambda st: status(st)["SA-003"] == "running")
+        assert st["max_parallel"] == 2 and st["waiting_subagents"] == ["SA-004"]
+
+        assert c.post("/api/settings/parallel", json={"max_parallel": 1}, headers=H).json()["ok"]
+        assert c.post("/api/subagents/SA-001/stop", json={}, headers=H).json()["ok"]
+        st = poll_until(c, lambda st: status(st)["SA-001"] == "stopped")
+        assert status(st)["SA-003"] == "running" and st["waiting_subagents"] == ["SA-004"]  # 1 at work: no free slot
+        assert c.post("/api/subagents/SA-003/stop", json={}, headers=H).json()["ok"]
+        poll_until(c, lambda st: status(st)["SA-004"] == "running")
+        queue = [e["data"] for e in c.get("/api/events/poll?after=0").json() if e["kind"] == "subagent_queue"]
+        assert queue[-1] == {"working": ["SA-004"], "waiting": []}
+        assert c.post("/api/stop", json={}, headers=H).json()["ok"]
+        wait_for(c, "run_end")
+        assert any(r["event"] == "max_parallel_changed" and r["data"]["new"] == 2
+                   for r in c.get("/api/audit?limit=2000").json()["records"])
+    assert dash.harness._working == [] and dash.harness._line == []  # Stop gives every slot back
+    cfg.orchestration["max_parallel"] = 4
+    assert Dashboard(cfg, "DUR-2", token="t").harness.max_parallel == 1
+
+
 def test_cancelling_a_forensic_tool_kills_its_processes(tmp_path):
     pidfile = tmp_path / "pid"
     child = ("import os, subprocess, sys, time; p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "

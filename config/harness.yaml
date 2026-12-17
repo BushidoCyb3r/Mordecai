@@ -77,7 +77,7 @@ experts:
 # Orchestration: Mordecai is the orchestrator; experts run as subagents it spawns and follows up with
 # ---------------------------------------------------------------------------
 orchestration:
-  max_parallel: 4            # subagents working at once (lower it for a single local GPU)
+  max_parallel: 4            # subagents working at once (lower it for a single local GPU); the dashboard's Settings page wins over it
   # A subagent report reaches the orchestrator in full. After this many more orchestrator model calls it is shortened in the orchestrator's
   # context to its bottom line, key facts, open questions, recommended tasks and the identifiers in its details
   # (case_get shows it in full again). Long investigations then fit small contexts. 0 = always keep reports in full.

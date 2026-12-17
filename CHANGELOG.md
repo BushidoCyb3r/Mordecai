@@ -6,6 +6,14 @@ page show the build that is running.
 
 ## [Unreleased]
 
+### Added
+- Settings page: **Subagents at once** (1 to 8). It applies at once, also during a run, and is kept for the next start.
+- Dashboard: subagents beyond that number show as waiting their turn, with their place in line, and start in order.
+
+### Fixed
+- Dashboard: a subagent waiting for a slot was shown as running, with its clock started. Stopping one now ends it at
+  once instead of when its turn came.
+
 ## [0.4.0] - 2026-12-17
 
 ### Added

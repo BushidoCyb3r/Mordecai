@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import time
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from importlib import resources
@@ -700,11 +701,12 @@ class Harness:
         self.lead: Agent | None = None
         self.subagents: dict[str, SubAgent] = {}
         self._sub_states: dict[str, dict[str, Any]] = {}
-        self.max_parallel = max(1, int(cfg.orchestration.get("max_parallel", 4)))
+        self.max_parallel = service.saved_max_parallel(cfg) or max(1, int(cfg.orchestration.get("max_parallel", 4)))
         # lead model calls a subagent report stays in full in the orchestrator's context before it is shortened (0 = never)
         self.report_full_calls = max(0, int(cfg.orchestration.get("report_full_calls", 2)))
         self._short: dict[str, str | None] = {}  # report id -> its shortened form for the orchestrator (None: keep it in full)
-        self._sem: asyncio.Semaphore | None = None
+        self._working: list[str] = []  # subagent ids holding a parallel slot
+        self._line: list[tuple[SubAgent, asyncio.Future]] = []  # waiting for a slot, first come first served
         self._alias_cache: dict[str, tuple[float, list[str]]] = {}
         self.policy.target_resolver = self._resolve_target
         self.policy.gate_hook = self._gate_hook
@@ -1276,10 +1278,40 @@ class Harness:
         ]
 
     # ---- orchestrator tools -------------------------------------------------------------------
-    def _semaphore(self) -> asyncio.Semaphore:
-        if self._sem is None:
-            self._sem = asyncio.Semaphore(self.max_parallel)
-        return self._sem
+    @asynccontextmanager
+    async def _slot(self, sa: SubAgent):
+        """Hold one of the max_parallel slots, after waiting in line for it. A subagent stopped in line gets its turn at
+        once, without a slot, to report that it was stopped."""
+        turn = asyncio.get_running_loop().create_future()
+        self._line.append((sa, turn))
+        self._fill_slots()
+        try:
+            await turn
+            yield
+        finally:
+            self._line = [w for w in self._line if w[1] is not turn]
+            if sa.id in self._working:
+                self._working.remove(sa.id)
+            self._fill_slots()
+
+    def _fill_slots(self) -> None:
+        """Give free slots to the subagents first in line, and tell the dashboard who works and who waits."""
+        while self._line and len(self._working) < self.max_parallel:
+            sa, turn = self._line.pop(0)
+            if not turn.done():  # done: cancelled while it waited
+                self._working.append(sa.id)
+                turn.set_result(None)
+        self.emit("subagent_queue", {"working": list(self._working), "waiting": self.waiting_subagents()})
+
+    def waiting_subagents(self) -> list[str]:
+        return [sa.id for sa, turn in self._line if not turn.done()]
+
+    def set_max_parallel(self, n: Any, by: str = "") -> None:
+        """Subagents at once, from now on and after a restart. Lowered mid-run, the ones at work finish first."""
+        service.save_max_parallel(self.cfg, n)  # validates it
+        old, self.max_parallel = self.max_parallel, n
+        self.audit.record("max_parallel_changed", old=old, new=n, by=by)
+        self._fill_slots()
 
     def _next_sid(self) -> str:
         nums = [int(k[3:]) for k in self.subagents if k[3:].isdigit()]
@@ -1471,7 +1503,7 @@ class Harness:
         assert sa.agent
         stopped = False
         sa.status, sa.updated = "queued", _now()
-        async with sa.lock, self._semaphore():
+        async with sa.lock, self._slot(sa):
             sa.status, sa.updated, sa.started = "running", _now(), time.time()
             if sa.stop_requested:
                 sa.agent.repair("stopped by the analyst")
@@ -1533,6 +1565,10 @@ class Harness:
             raise KeyError(f"no subagent {subagent_id}")
         if sa.status == "queued" and not sa.stop_requested:  # waiting for a slot: it will not start
             sa.stop_requested = True
+            for w in [w for w in self._line if w[0] is sa and not w[1].done()]:
+                self._line.remove(w)
+                w[1].set_result(None)
+            self._fill_slots()  # the others move up
         elif not sa.job or sa.job.done():
             raise ValueError(f"{subagent_id} is not running")
         else:

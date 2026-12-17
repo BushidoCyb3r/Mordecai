@@ -602,6 +602,9 @@ class Dashboard:
             "subagents": [{**{k: v for k, v in sa.meta().items() if k != "context"},
                            "elapsed": round(time.time() - sa.started, 1) if sa.status == "running" and sa.started else None}
                           for sa in h.subagents.values()],
+            "waiting_subagents": h.waiting_subagents(),
+            "max_parallel": h.max_parallel,
+            "max_parallel_top": service.MAX_PARALLEL,
             "telemetry": self.telemetry,
             "live": self.live,
             "ui": {"name": NAME, "version": __version__, "build": self.build},
@@ -1088,6 +1091,12 @@ def create_app(dash: Dashboard) -> Starlette:
         dash.set_posture(str(d.get("posture", "")), user_of(request))
         return JSONResponse({"ok": True, "posture": dash.harness.policy.posture})
 
+    async def setting_parallel(request: Request) -> Response:
+        d = await body(request)
+        dash.harness.set_max_parallel(d.get("max_parallel"), user_of(request))
+        dash.emit("settings_changed", {"max_parallel": dash.harness.max_parallel})
+        return JSONResponse({"ok": True, "max_parallel": dash.harness.max_parallel})
+
     async def setting_case(request: Request) -> Response:
         d = await body(request)
         await dash.switch_case(str(d.get("case", "")), user_of(request))
@@ -1248,6 +1257,7 @@ def create_app(dash: Dashboard) -> Starlette:
         Route("/api/expert_model", guard(expert_model, True), methods=["POST"]),
         Route("/api/settings/startup", guard(setting_startup_get)),
         Route("/api/settings/posture", guard(setting_posture, True), methods=["POST"]),
+        Route("/api/settings/parallel", guard(setting_parallel, True), methods=["POST"]),
         Route("/api/settings/case", guard(setting_case, True), methods=["POST"]),
         Route("/api/settings/address", guard(setting_address, True), methods=["POST"]),
         Route("/api/conversations", guard(conversations)),
