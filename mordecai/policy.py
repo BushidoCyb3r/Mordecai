@@ -55,6 +55,7 @@ HUMAN_GATED = (
     "velociraptor*__download_flow_uploads", "velociraptor*__label_client",
     "velociraptor*__quarantine_host", "velociraptor*__unquarantine_host", "velociraptor*__run_server_vql",
     "vuln_*",  # vulnerability assessment: scanners and command-line tools, listing them and saving the report
+    "onboard_use_tool_path",  # chooses the program a forensic tool runs: the analyst approves each one
 )
 # The same floor for one kind of call, by argument value (globs, any case). A MISP sighting of type false_positive tells
 # every MISP user, and the instances it shares with, that an indicator is harmless: an attacker who can get an agent to
@@ -116,7 +117,8 @@ def policy_drift_note(cfg: Any) -> str:
 def human_gated(tool: str, arguments: dict[str, Any] | None = None) -> str:
     """Why this call is on the built-in human-in-the-loop floor ("" when it is not)."""
     if any(fnmatch.fnmatchcase(tool, p) for p in HUMAN_GATED):
-        return "touches an endpoint" if tool.startswith("velociraptor") else "vulnerability assessment"
+        return ("touches an endpoint" if tool.startswith("velociraptor") else "vulnerability assessment"
+                if tool.startswith("vuln_") else "chooses which program a forensic tool runs")
     args = arguments or {}
     for pattern, want, why in HUMAN_GATED_ARGS:
         if fnmatch.fnmatchcase(tool, pattern) and all(

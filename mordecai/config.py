@@ -320,6 +320,21 @@ def load_config(path: str | Path) -> HarnessConfig:
     except (OSError, ValueError):
         fetched_sets = {}
     bins = dict(forensics.get("binaries") or {})
+    # programs the analyst approved at a path the tool sweep found (data/local-tools.paths.json): they win over a bare
+    # name (harness.yaml's `volatility: vol`) and over a fetched copy, never over a path harness.yaml gives
+    try:
+        approved = json.loads((data / "local-tools.paths.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        approved = {}
+    for name, entry in (approved if isinstance(approved, dict) else {}).items():
+        prog = str(entry.get("path") or "") if isinstance(entry, dict) else ""
+        if not prog or not Path(prog).is_file():
+            continue
+        if setting := str(entry.get("setting") or ""):
+            if not str(forensics.get(setting) or "").strip():
+                forensics[setting] = prog
+        elif "/" not in str(bins.get(name) or ""):
+            bins[name] = prog
     for name, entry in (fetched_sets if isinstance(fetched_sets, dict) else {}).items():
         if isinstance(entry, dict) and entry.get("bin") and not bins.get(name) and (data / entry["bin"]).is_file():
             bins[name] = str(data / entry["bin"])

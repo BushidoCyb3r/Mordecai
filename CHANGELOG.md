@@ -6,6 +6,12 @@ page show the build that is running.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-17
+
+### Added
+- The onboard tool playbook starts with a tool sweep: every forensic program is reported as found, found in a usual
+  install folder Mordecai does not look in (wired in with the analyst's approval), or missing with how to get it.
+
 ### Removed
 - The local Zeek tool (`local_zeek`) and Zeek in the local tools list: Zeek's logs come from Security Onion.
 

@@ -309,7 +309,7 @@ const PB_DESC = {
   emulation_plan: "Plan an adversary emulation to test detection: name the adversary and the network (plans only)",
   report: "Write a report from this case's data only, in your format; asks you for anything missing",
   code: "Write a script, parser or VQL artifact: tested on a real sample, reviewed by a second code writer, never run",
-  onboard_tool: "Teach the team a tool you supplied: sandboxed trials, then one proposal for you to approve",
+  onboard_tool: "Find the forensic programs on this host and say how to get the missing ones; teach the team a new tool you supplied",
 };
 function toolLabel(name) {
   if (TOOL_LABELS[name]) return TOOL_LABELS[name];

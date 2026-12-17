@@ -568,6 +568,14 @@ into the model request (off the network, on a hosted model) or into everything s
 Give the team a tool you supplied, and it learns to use it under the same controls as everything else. Ask for
 the *onboard tool* playbook with the tool's path, where it came from, and which experts should use it for what.
 
+- **The tool sweep comes first,** also with no tool supplied (a fresh install): the tool_integrator lists every
+  program the forensic tools use as found (where), found by a search of the usual install folders (`/opt`,
+  `/usr/local`, `/usr/share`, `/srv`, `~/tools`, `~/.local`, `~/Downloads`, snap and flatpak, five levels deep;
+  never case or evidence folders) in a place Mordecai does not look, or missing (how to get it). Each program found
+  elsewhere is wired in only with your approval (`onboard_use_tool_path`, always approved by you whatever the policy
+  file says), after a check that only root or you can change it; it is saved in `data/local-tools.paths.json`.
+  Nothing is downloaded.
+
 - **Declarative adapters, no generated code.** `tool_specs/<name>/spec.yaml` names the binary with its pinned
   SHA-256, typed parameters (evidence paths go through the forensic jail; output paths are made by the runner under
   the case), an argv template (no shell, ever; values starting with `-` are refused), the output format (json,

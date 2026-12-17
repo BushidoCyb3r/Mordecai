@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import fnmatch
 import hashlib
 import io
 import json
@@ -1006,6 +1007,14 @@ class Onboarding:
     def tools(self) -> list[Tool]:
         S = {"type": "string"}
         return [
+            Tool("onboard_locate_tools", "The tool sweep: every program Mordecai's forensic tools use, each found (where), "
+                 "found by a search of the usual install folders in a place Mordecai does not look (the paths: wire one in "
+                 "with onboard_use_tool_path), or missing (how to get it). Nothing is downloaded or run.",
+                 schema({}), self.t_locate),
+            Tool("onboard_use_tool_path", "Use a program the tool sweep found: name = the program's name in the sweep, "
+                 "path = one of the paths it found. The analyst approves each one. Checked: the file name must be that "
+                 "program's, only root or this user may change it, and it must be executable.",
+                 schema({"name": S, "path": S}, ["name", "path"]), self.t_use_path),
             Tool("onboard_list", "Tools already onboarded (status, uses, failures), proposals waiting for the analyst, "
                  "and quarantined MCP tools (listed, not callable) with their descriptions (untrusted text).",
                  schema({}), self.t_list),
@@ -1035,6 +1044,36 @@ class Onboarding:
                          "skills": {"type": "array", "items": {"type": "object"}}, "provenance": S, "notes": S},
                         ["kind", "spec_yaml", "provenance"]), self.t_propose),
         ]
+
+    async def t_locate(self) -> str:
+        from . import localtools  # here: localtools -> rulesets -> case would import this module back
+        return json.dumps(await asyncio.to_thread(localtools.locate, self.h.cfg), indent=1)
+
+    def t_use_path(self, name: str, path: str) -> str:
+        from . import localtools, rulesets
+        targets = localtools.sweep_targets(self.h.cfg)
+        if name not in targets:
+            return f"ERROR: {name!r} is not a program the sweep looks for ({', '.join(sorted(targets))})"
+        pattern, setting = targets[name]
+        if not fnmatch.fnmatchcase(Path(path).name, pattern):
+            return f"ERROR: {Path(path).name!r} is not {name}'s program ({pattern})"
+        if why := localtools.check_path(path, script=name in localtools.SCRIPTS):
+            return f"ERROR: {path}: {why}"
+        real = str(Path(path).resolve())
+        localtools.save_path(rulesets.data_dir(self.h.cfg), name, real, setting)
+        f = self.h.cfg.forensics
+        if setting:
+            f[setting] = real
+        else:
+            f.setdefault("binaries", {})[name] = real
+        tools = getattr(self.h, "forensic_tools", None)
+        if tools is not None:  # the running tools use it now; a setting's tool reads it again at the next start
+            if setting in ("aleapp_path", "ileapp_path"):
+                setattr(tools, setting.split("_")[0], real)
+            elif not setting:
+                tools.bin[name] = real
+        self.h.audit.record("local_tool_path_set", tool=name, path=real, setting=setting)
+        return f"{name}: using {real} from now on (saved in data/{localtools.PATHS})"
 
     def t_list(self) -> str:
         quarantined = [{"tool": t.name, "description": t.description[:400], "annotations": t.annotations}

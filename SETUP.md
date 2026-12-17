@@ -1406,6 +1406,10 @@ for all of them), `scripts/install.sh --forensics` for the Python ones (Volatili
 into `.venv`, which the harness searches after the system `PATH`), or a note. The installer runs it and `doctor` sums
 it up. It installs nothing: the command it prints is yours to run.
 
+**Programs installed outside `PATH`** (for example plaso in `/opt/plaso`): run the *onboard tool* playbook. Its tool
+sweep searches the usual install folders, and each program it finds is used once you approve its path (saved in
+`data/local-tools.paths.json`; a path set in `forensics.binaries` in `config/harness.yaml` still wins).
+
 **Optional downloads, never automatic.** hayabusa, chainsaw and Eric Zimmerman's command-line parsers (the 14 that
 `local_ez_tool` runs) are third-party programs your organization may not have approved, so nothing fetches them
 unless you ask, one at a time:

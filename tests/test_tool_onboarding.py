@@ -498,3 +498,56 @@ def test_case_verify_evidence_compares_full_hashes(tmp_path):
     custody = case.data["evidence"][0]["custody"]
     assert [c["action"] for c in custody] == ["registered", "verified: match", "verified: MISMATCH"]
     assert "case_verify_evidence compares the full SHA-256" in case.summary()
+
+
+def test_tool_sweep_finds_and_wires_a_program(tmp_path, monkeypatch):
+    from mordecai import localtools, policy
+    (tmp_path / "site").mkdir()
+    h, asked = harness(tmp_path / "site", monkeypatch)  # its data/ (site/../data) stays inside this test's folder
+    plaso = tmp_path / "opt" / "plaso" / "bin"
+    plaso.mkdir(parents=True)
+    prog = plaso / "log2timeline.py"
+    prog.write_text("#!/bin/sh\n")
+    prog.chmod(0o755)
+    loose = tmp_path / "opt" / "log2timeline.py"  # anyone may change this copy
+    loose.write_text("#!/bin/sh\n")
+    loose.chmod(0o777)
+    monkeypatch.setattr(localtools, "SEARCH_ROOTS", (str(plaso.parent),))
+    monkeypatch.setattr(localtools.shutil, "which", lambda name, *a, **k: None)  # nothing on PATH
+
+    async def run():
+        await h.start(new=True)
+        try:
+            got = (await call(h, "tool_integrator", "onboard_locate_tools", {}))[0]
+            rows = {r["name"]: r for r in json.loads(got[got.index("["):got.rindex("]") + 1])}
+            assert rows["log2timeline"]["status"] == "found elsewhere" and rows["log2timeline"]["paths"] == [str(prog)]
+            assert rows["tshark"]["status"] == "missing" and rows["tshark"]["how"]
+            use = "onboard_use_tool_path"
+            assert "not a program" in (await call(h, "tool_integrator", use, {"name": "bash", "path": str(prog)}))[0]
+            assert "not psort's program" in (await call(h, "tool_integrator", use, {"name": "psort", "path": str(prog)}))[0]
+            assert "other users" in (await call(h, "tool_integrator", use, {"name": "log2timeline", "path": str(loose)}))[0]
+            out, _ = await call(h, "tool_integrator", use, {"name": "log2timeline", "path": str(prog)})
+            assert "using" in out and asked.count(use) == 4  # the analyst approved every call, policy.yaml says auto
+            assert h.forensic_tools.bin["log2timeline"] == str(prog)  # used straight away
+        finally:
+            await h.close()
+    asyncio.run(run())
+    monkeypatch.undo()  # PATH lookups are real again for the reload
+    assert policy.human_gated("onboard_use_tool_path")
+    assert json.loads((tmp_path / "data" / localtools.PATHS).read_text())["log2timeline"]["path"] == str(prog)
+    assert load_config(tmp_path / "site" / "harness.yaml").forensics["binaries"]["log2timeline"] == str(prog)  # after a restart
+
+
+def test_sweep_search_stays_in_bounds(tmp_path):
+    from mordecai import localtools
+    (tmp_path / "a/b/c/d/e/f").mkdir(parents=True)
+    (tmp_path / "a/tshark").write_text("x")
+    (tmp_path / "a/tshark").chmod(0o755)
+    (tmp_path / "a/b").mkdir(exist_ok=True)
+    (tmp_path / "a/b/tshark").write_text("not executable: not a program")
+    (tmp_path / "a/b/c/d/e/f/tshark").write_text("too deep")
+    (tmp_path / "a/evidence").mkdir()
+    (tmp_path / "a/evidence/tshark").write_text("evidence is never searched")
+    (tmp_path / "a/evidence/tshark").chmod(0o755)
+    got = localtools.search({"tshark": "tshark"}, [tmp_path / "a/evidence"], roots=(str(tmp_path),), depth=4)
+    assert got == {"tshark": [str(tmp_path / "a/tshark")]}

@@ -837,6 +837,7 @@ class Harness:
         forensics = Forensics(self.cfg.forensics, self.cfg.evidence_roots, self.case,
                               case_folder=self.case_evidence_dir, vault_dir=self.vault_dir)
         self.case.jail = forensics.jail  # evidence is registered from the same places the forensic tools may read
+        self.forensic_tools = forensics  # the tool sweep wires an approved program into it straight away
         for t in forensics.tools():
             self.registry.add(t)
         await self.mcp.start(self.registry)
