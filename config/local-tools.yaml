@@ -31,17 +31,17 @@ python: [volatility, capa, floss, sigma]   # scripts/install.sh --forensics inst
 sets:
   hayabusa:
     what: Hayabusa - Windows event log (EVTX) timelines with its own Sigma-based rules - local_evtx_hunt
-    version: 4.5.1
+    version: 4.5.2
     url:
       x86_64: https://github.com/Yamato-Security/hayabusa/releases/download/v{version}/hayabusa-{version}-lin-x64-gnu.zip
       aarch64: https://github.com/Yamato-Security/hayabusa/releases/download/v{version}/hayabusa-{version}-lin-aarch64-gnu.zip
     sha256:
-      x86_64: ea4db143dd51320fb9a0a9344a42305755d15a264cc2167e4c2adf6fe0f38297
-      aarch64: 9bb5583f3c1d3e6239bd6b645e1f1e6ebbaf629af1512933c032186e6cec5b22
+      x86_64: 2e8b61c3ec33bb28648c8449a312a8cf83883052be8994cec6e811a65f12680f
+      aarch64: 8a410dc682d3e45b776f00213bdfaee968d8e6ea17df598f43efc1d622dce4a8
     dest: tools/hayabusa
     bin: hayabusa-{version}-lin-*-gnu   # its rules/ and config/ folders stay next to it, where it looks for them
     size: about 18 MB
-    license: AGPL-3.0 (its rules - Detection Rule License 1.1)
+    license: RPL-1.5, Reciprocal Public License (AGPL-3.0 up to 4.5.1; its rules - Detection Rule License 1.1)
     default: false
   chainsaw:
     what: Chainsaw - Windows event log (EVTX) hunting with the Sigma rules in data/rules/sigma - local_evtx_hunt
@@ -63,12 +63,12 @@ sets:
       dotnet) - local_ez_tool. Needs the .NET 10 runtime (see packages). Their links are not versioned, so a pin fails
       whenever the author updates a tool (check the new file, then update its sha256)
     setting: ez_tools_dir
-    files:   # pinned 2026-11-27
+    files:   # pinned 2026-11-27; EvtxECmd and LECmd as of 2026-12-14
       - {url: https://download.ericzimmermanstools.com/net/MFTECmd.zip, sha256: 71449ed16c9c5c048a64f77f53535056fdfa660077be34b1305cce0c58a278c7}
-      - {url: https://download.ericzimmermanstools.com/net/EvtxECmd.zip, sha256: 3a631f5466b5e9d8c4a75c1f967dd9429fd7b4e935bc6c3bdef3ba58b0fc9d20}
+      - {url: https://download.ericzimmermanstools.com/net/EvtxECmd.zip, sha256: 8ca41f80c3eefe6170777a2f101c61825514abeb1786d295d5787d51dabfb8fa}
       - {url: https://download.ericzimmermanstools.com/net/RECmd.zip, sha256: 415d9aa9256d57ac5fa227e4e36f9f71fc674f7fbfadc5ce42c896bbd9c2d631}
       - {url: https://download.ericzimmermanstools.com/net/PECmd.zip, sha256: d5a7c0bfb45c854076829bbb11ad73eb68cf977328ffad64b833aeacdcec50ea}
-      - {url: https://download.ericzimmermanstools.com/net/LECmd.zip, sha256: 629efb8851444e1f027cf50fb4267adb58152d0ca0cef34f35d2a14fa078df92}
+      - {url: https://download.ericzimmermanstools.com/net/LECmd.zip, sha256: 78bf86bfbf0b6b995c9af703b5a3ecb9ec14b65a1748d9ba69225da3014cf477}
       - {url: https://download.ericzimmermanstools.com/net/JLECmd.zip, sha256: cb36bda2bb2a254b2b886c4a31dfa481fec20ae41a68a5744a9522dedaef54cd}
       - {url: https://download.ericzimmermanstools.com/net/SBECmd.zip, sha256: b673a601601bb2d39579b104eccaa777b32e7c45f6d4f08aaf76137789b60df2}
       - {url: https://download.ericzimmermanstools.com/net/AmcacheParser.zip, sha256: 4ef9cbc349f86d9e7931bf009d9095f9fc369b00acdc87b5b8df32133fd79c8f}
