@@ -15,6 +15,10 @@ page show the build that is running.
 ### Fixed
 - Dashboard: a subagent waiting for a slot was shown as running, with its clock started. Stopping one now ends it at
   once instead of when its turn came.
+- `local-tools fetch ez-tools` works again: the pins of EvtxECmd and LECmd match their current downloads.
+
+### Changed
+- Pins: hayabusa 4.5.2. Its license is now RPL-1.5 (AGPL-3.0 up to 4.5.1): check it before you fetch it.
 
 ## [0.4.0] - 2026-12-17
 
