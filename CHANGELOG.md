@@ -6,6 +6,8 @@ page show the build that is running.
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-20
+
 ### Added
 - Settings page: **Model safety test** runs the prompt-injection checks of `mordecai redteam` on a model, shows each
   result as it finishes, and keeps the last full result of every model.
