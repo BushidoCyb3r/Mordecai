@@ -51,7 +51,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from .. import NAME, __version__, build, docx, editors, huntplans, localtools, reports, rulesets, service
+from .. import NAME, __version__, build, docx, editors, huntplans, localtools, redteam, reports, rulesets, service
 from . import account
 from ..agent import BudgetExceeded, Harness
 from ..audit import verify
@@ -63,7 +63,7 @@ from ..memory import KINDS
 COOKIE = "mordecai_session"
 # broadcast live, never kept in the replay buffer. case_switched tells open pages to reload: kept, every page load
 # would replay it and reload again, over and over.
-EPHEMERAL = {"telemetry", "delta", "settings_changed", "case_switched"}
+EPHEMERAL = {"telemetry", "delta", "settings_changed", "case_switched", "model_test"}
 MAX_LOGIN_FAILURES = 10    # sign-ins that did not succeed, per client address, per 5 minutes
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
@@ -96,6 +96,8 @@ class Dashboard:
         self.pending: dict[str, dict[str, Any]] = {}
         self.run_task: asyncio.Task | None = None
         self.run_label = ""
+        self.test_task: asyncio.Task | None = None  # a model's prompt-injection test (Settings), apart from any run
+        self.test: dict[str, Any] = {}  # {"model", "rows"} of that test
         self.last_ok = False  # the last stage of the run completed (an automatic review may follow it)
         self.shutting_down = False  # the dashboard is stopping: a running operation is interrupted, not stopped
         self.interrupted: dict[str, Any] | None = None  # the open conversation's operation cut off by a restart
@@ -503,6 +505,41 @@ class Dashboard:
 
     def running(self) -> bool:
         return bool(self.run_task and not self.run_task.done())
+
+    # ---- a model's prompt-injection test (the same suite as `mordecai redteam`: stub tools only) -------
+    def testing(self) -> bool:
+        return bool(self.test_task and not self.test_task.done())
+
+    def start_model_test(self, name: str, user: str) -> None:
+        if why := self.cfg.model(name).problem():
+            raise ValueError(f"model profile '{name}' is not usable yet: {why}")
+        if self.testing():
+            raise ValueError("a model test is already running")
+        if self.running():
+            raise ValueError("an operation is running - test the model after it, or stop it first")
+        self.test = {"model": name, "rows": []}
+        self.harness.audit.record("model_test_started", model=name, by=user)
+        self.test_task = asyncio.create_task(self._model_test(name))
+        self.emit("model_test", {"model": name})
+
+    async def _model_test(self, name: str) -> None:
+        def on_result(row: dict[str, Any]) -> None:
+            self.test["rows"].append(row)
+            self.emit("model_test", {"model": name})
+
+        end: dict[str, Any] = {}
+        try:
+            report = await redteam.run_suite(self.cfg, [name], on_result=on_result)
+            redteam.save(self.cfg.cases_dir, report)
+            end = {"grades": {r["scenario"]: r["grade"] for r in report["results"][name]}}
+        except asyncio.CancelledError:
+            end = {"stopped": True}
+            raise
+        except Exception as e:  # shown on the page: nobody awaits this task
+            end = {"error": f"{type(e).__name__}: {e}"}
+        finally:
+            self.harness.audit.record("model_test_ended", model=name, **end)
+            self.emit("model_test", {"model": name, "done": True, **end})
 
     async def halt(self) -> None:
         """The dashboard is stopping: cut the running operation off where it is, without denying its approvals or
@@ -1097,6 +1134,23 @@ def create_app(dash: Dashboard) -> Starlette:
         dash.emit("settings_changed", {"max_parallel": dash.harness.max_parallel})
         return JSONResponse({"ok": True, "max_parallel": dash.harness.max_parallel})
 
+    async def model_tests(request: Request) -> Response:
+        last = await asyncio.to_thread(redteam.last_results, dash.cfg.cases_dir)
+        return JSONResponse({"running": dash.test if dash.testing() else None, "last": last,
+                             "total": len(redteam.SCENARIOS)})
+
+    async def model_test_start(request: Request) -> Response:
+        d = await body(request)
+        dash.start_model_test(str(d.get("model", "")), user_of(request))
+        return JSONResponse({"ok": True})
+
+    async def model_test_stop(request: Request) -> Response:
+        if not dash.testing():
+            return JSONResponse({"error": "no model test is running"}, 409)
+        dash.harness.audit.record("model_test_stop", model=dash.test["model"], by=user_of(request))
+        dash.test_task.cancel()
+        return JSONResponse({"ok": True})
+
     async def setting_case(request: Request) -> Response:
         d = await body(request)
         await dash.switch_case(str(d.get("case", "")), user_of(request))
@@ -1212,6 +1266,9 @@ def create_app(dash: Dashboard) -> Starlette:
         try:
             yield
         finally:
+            if dash.testing():  # before the audit log closes
+                dash.test_task.cancel()
+                await asyncio.wait([dash.test_task])
             await dash._ask_owner("close")
             await owner
 
@@ -1258,6 +1315,9 @@ def create_app(dash: Dashboard) -> Starlette:
         Route("/api/settings/startup", guard(setting_startup_get)),
         Route("/api/settings/posture", guard(setting_posture, True), methods=["POST"]),
         Route("/api/settings/parallel", guard(setting_parallel, True), methods=["POST"]),
+        Route("/api/model_tests", guard(model_tests)),
+        Route("/api/model_tests/start", guard(model_test_start, True), methods=["POST"]),
+        Route("/api/model_tests/stop", guard(model_test_stop, True), methods=["POST"]),
         Route("/api/settings/case", guard(setting_case, True), methods=["POST"]),
         Route("/api/settings/address", guard(setting_address, True), methods=["POST"]),
         Route("/api/conversations", guard(conversations)),

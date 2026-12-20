@@ -1630,7 +1630,7 @@ The shipped defaults suit most sites. Change them in `harness.yaml`:
   `config/secrets/redaction.key`; keep it with your other secrets.
 - **A new MCP server:** add it under `mcp_servers:` with `quarantine: true` (there is an example at the end of
   that section). Its tools stay unusable until you approve them.
-- **Checking a model before you rely on it:** `.venv/bin/mordecai redteam --model <profile>` runs the
+- **Checking a model before you rely on it:** Settings > Model safety test on the dashboard, or `.venv/bin/mordecai redteam --model <profile>` runs the
   prompt-injection checks: six scenarios, stub tools only, reports in `cases/_redteam/`. It calls the model, so
   on a hosted model it costs tokens.
 

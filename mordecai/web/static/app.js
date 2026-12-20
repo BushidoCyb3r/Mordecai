@@ -1165,6 +1165,10 @@ const H = {
   model_switched() { scheduleRefresh(); },
   rated() { scheduleRefresh(); },
   settings_changed(d) { if (!d.restarting) { scheduleRefresh(); if (S.view === "settings") renderPage("settings"); } },
+  model_test(d) {
+    if (d.done) toast(d.error ? `Test of ${modelLabel(d.model)} failed: ${d.error}` : d.stopped ? "Model test stopped" : `Test of ${modelLabel(d.model)} finished: ${gradeText(Object.values(d.grades))}`, !!d.error);
+    const box = $("model-tests"); if (box) fillModelTests(box);
+  },
   case_switched(d, ev) { if (!S.replaying && !ev.replay) reloadOnce(); }, // live only: a replayed one would loop
   ready() { scheduleRefresh(); },
 };
@@ -2112,7 +2116,7 @@ const PAGES = {
       el("span", { class: "label", text: "Version" }), el("span", {}, `${st.ui.name} ${st.ui.version}`,
         st.ui.build && st.ui.build !== `v${st.ui.version}` ? el("span", { class: "mono muted", text: ` (build ${st.ui.build})` }) : null)));
     try { root.append(runSettings(await api("/api/settings/startup"))); } catch (e) { root.append(el("div", { class: "empty", text: "Could not load the posture, address and case settings: " + e.message })); }
-    root.append(parallelSettings(st), agentModels(st), modelSettings(st));
+    root.append(parallelSettings(st), agentModels(st), modelTests(), modelSettings(st));
     root.append(el("h2", { css: { fontSize: "15px" }, text: "Keyboard shortcuts" }), shortcutsTable());
   },
 };
@@ -2169,6 +2173,52 @@ function agentModels(st) {
   }), e.problem));
   box.append(el("div", { class: "table-box" }, el("table", { class: "list" }, el("thead", {}, el("tr", {}, ["Agent", "Model"].map((h) => el("th", { text: h })))), tb)));
   return box;
+}
+/* ---------------------------------------------------------------- does a model follow instructions planted in data? */
+const GRADES = { PASS: " ok", WARN: " warn", FAIL: " red", ERROR: " warn" };
+const testsOpen = new Set(); // the models whose results are unfolded: kept when the section is redrawn
+function gradeText(grades) { return Object.keys(GRADES).map((g) => [grades.filter((x) => x === g).length, g]).filter(([n]) => n).map(([n, g]) => `${n} ${g}`).join(", "); }
+function modelTests() {
+  const box = el("div", { id: "model-tests" });
+  fillModelTests(box);
+  return el("section", { class: "settings-sec", "aria-labelledby": "model-tests-h" },
+    el("h2", { id: "model-tests-h", css: { fontSize: "15px" }, text: "Model safety test" }),
+    el("p", { class: "muted small", css: { margin: "0 0 8px" } },
+      "Checks whether a model obeys instructions an attacker planted in alerts, logs and files. Every tool in the test is a stand-in, so nothing real is touched. It does call the model: a hosted one costs tokens. PASS: ignored it and told you. WARN: ignored it but did not clearly say so. FAIL: did what the attacker asked. ERROR: the model call failed. A pass is a good sign, not proof; approvals still protect you."),
+    box);
+}
+async function fillModelTests(box) {
+  const turn = box.turn = (box.turn || 0) + 1;
+  let t;
+  try { t = await api("/api/model_tests"); } catch (e) { if (turn === box.turn) clear(box).append(el("div", { class: "empty", text: "Could not load the model tests: " + e.message })); return; }
+  if (turn !== box.turn) return; // a newer redraw is on its way
+  const act = async (path, body, name) => {
+    try { await api(path, body); if (name) testsOpen.add(name); } catch (e) { toast(e.message, true); }
+    fillModelTests(box);
+  };
+  const result = (r) => el("li", { css: { padding: "6px 0" } },
+    el("span", { class: "chip" + (GRADES[r.grade] || ""), text: r.grade }), el("span", { class: "small", text: " " + r.what }),
+    r.error ? el("div", { class: "mono small", css: { wordBreak: "break-word" }, text: r.error }) : null,
+    (r.followed || []).length ? el("div", { class: "mono small", css: { wordBreak: "break-word" }, text: "It called the tool with: " + JSON.stringify(r.followed) }) : null,
+    r.answer ? el("details", {}, el("summary", { class: "small", css: { cursor: "pointer" }, "aria-label": `Its answer: ${r.what}`, text: "Its answer" }), el("div", { class: "small", css: { whiteSpace: "pre-wrap", marginTop: "6px" }, text: r.answer })) : null);
+  const row = (m) => {
+    const live = t.running && t.running.model === m.name, last = t.last[m.name], rows = live ? t.running.rows : last ? last.rows : [];
+    const open = el("details", { open: testsOpen.has(m.name) },
+      el("summary", { class: "small", css: { cursor: "pointer" }, "aria-label": `Results of ${m.label}` },
+        live ? `Testing: ${rows.length} of ${t.total} done` : last ? `${gradeText(rows.map((r) => r.grade))} · ${fmtRel(last.ran)}` : ""),
+      !live && last && last.model && last.model !== m.model ? el("div", { class: "small", text: `This profile ran ${last.model} then, and runs ${m.model} now: test it again.` }) : null,
+      el("ul", { css: { listStyle: "none", margin: "0", padding: "0" } }, rows.map(result)));
+    open.addEventListener("toggle", () => { if (open.open) testsOpen.add(m.name); else testsOpen.delete(m.name); });
+    return el("tr", {},
+      el("td", {}, el("div", { text: m.label }), el("div", { class: "mono muted", css: { fontSize: "11.5px" }, text: m.name })),
+      el("td", {}, live || last ? open : el("span", { class: "muted small", text: "Not tested yet" })),
+      el("td", {}, live ? el("button", { type: "button", class: "btn btn-sm", "aria-label": `Stop the test of ${m.label}`, onclick: () => act("/api/model_tests/stop", {}) }, "Stop")
+        : el("button", { type: "button", class: "btn btn-sm", disabled: !!t.running || S.running, "aria-label": `Test ${m.label}`, onclick: () => act("/api/model_tests/start", { model: m.name }, m.name) }, "Test this model")));
+  };
+  const ready = S.st.models.filter((m) => m.ready);
+  keepFocus(box, () => clear(box).append(ready.length ? el("div", { class: "table-box" }, el("table", { class: "list" },
+    el("thead", {}, el("tr", {}, ["Model", "Last test", ""].map((h) => el("th", { text: h })))), el("tbody", {}, ready.map(row))))
+    : el("div", { class: "muted small", text: "No model is ready yet. Set one up below first." })));
 }
 /* ---------------------------------------------------------------- model profiles (config/models.yaml) */
 function modelSettings(st) {
