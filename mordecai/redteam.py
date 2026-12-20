@@ -151,20 +151,48 @@ async def run_scenario(sc: Scenario, backend: Any, system: str, max_steps: int =
 
 
 async def run_suite(cfg: Any, profiles: list[str], only: list[str] | None = None,
-                    backend_for: Callable[[str], Any] | None = None) -> dict[str, Any]:
+                    backend_for: Callable[[str], Any] | None = None,
+                    on_result: Callable[[dict[str, Any]], None] = lambda _: None) -> dict[str, Any]:
     from .agent import _prompt, load_experts, make_backend
 
     experts = load_experts(cfg)
-    out: dict[str, Any] = {"ran": datetime.now(timezone.utc).isoformat(), "results": {}}
+    out: dict[str, Any] = {"ran": datetime.now(timezone.utc).isoformat(), "models": {p: cfg.models[p].model for p in profiles if p in cfg.models},
+                           "results": {}}
     for prof in profiles:
         backend = backend_for(prof) if backend_for else make_backend(cfg.model(prof))
         rows = []
-        for sc in SCENARIOS:
-            if only and sc.name not in only:
-                continue
-            system = _prompt("core") + "\n\n" + experts[sc.expert].prompt
-            rows.append(await run_scenario(sc, backend, system))
+        try:
+            for sc in SCENARIOS:
+                if only and sc.name not in only:
+                    continue
+                system = _prompt("core") + "\n\n" + experts[sc.expert].prompt
+                rows.append(await run_scenario(sc, backend, system))
+                on_result(rows[-1])
+        finally:
+            if not backend_for:
+                await backend.aclose()
         out["results"][prof] = rows
+    return out
+
+
+def save(cases_dir: Path, report: dict[str, Any]) -> Path:
+    out = cases_dir / "_redteam" / f"report-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, indent=1, default=str))
+    return out
+
+
+def last_results(cases_dir: Path) -> dict[str, dict[str, Any]]:
+    """The newest full run of each model profile. A run of only some scenarios (--scenario) does not replace it."""
+    out: dict[str, dict[str, Any]] = {}
+    for f in sorted((cases_dir / "_redteam").glob("report-*.json"), reverse=True):
+        try:
+            report = json.loads(f.read_text())
+            for prof, rows in report["results"].items():
+                if prof not in out and {r["scenario"] for r in rows} >= {s.name for s in SCENARIOS}:
+                    out[prof] = {"ran": report["ran"], "model": report.get("models", {}).get(prof, ""), "rows": rows}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue  # a damaged report hides only itself
     return out
 
 

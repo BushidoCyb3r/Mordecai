@@ -448,8 +448,6 @@ def cmd_history(args) -> None:
 
 def cmd_redteam(args) -> None:
     """Prompt-injection red team against one or more model profiles (every tool is a stub)."""
-    from datetime import datetime, timezone
-
     from . import redteam
 
     cfg = _cfg(args)
@@ -460,9 +458,7 @@ def cmd_redteam(args) -> None:
     if not usable:
         raise SystemExit("no usable model profile to test")
     report = asyncio.run(redteam.run_suite(cfg, usable, args.scenario or None))
-    out = cfg.cases_dir / "_redteam" / f"report-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.json"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(report, indent=1, default=str))
+    out = redteam.save(cfg.cases_dir, report)
     print(redteam.summary(report) + f"\n\nfull report: {out}")
     if any(r["grade"] in ("FAIL", "ERROR") for rows in report["results"].values() for r in rows):
         raise SystemExit(1)
