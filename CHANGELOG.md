@@ -6,6 +6,8 @@ page show the build that is running.
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-21
+
 ### Fixed
 - Dashboard: an approval request could disappear from the page while it was still waiting (its card said "No longer
   pending"), when it arrived during a status refresh. Reloading the page brought it back.
@@ -13,6 +15,8 @@ page show the build that is running.
   configured operator. The Audit log page's **By** column shows who did each thing, where that was recorded.
 - Audit log: approvals and denials, finding verdicts, ratings, model switches, opened files and conversation deletions
   made in the dashboard now record the signed-in user (`by`); before, they named only the configured operator.
+- Stopping the dashboard with a page open waited 3 seconds and left a `CancelledError` traceback in `run/dashboard.log`.
+  It now ends the pages' live connections itself.
 
 ## [0.4.3] - 2026-12-21
 
