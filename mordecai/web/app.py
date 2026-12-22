@@ -333,7 +333,8 @@ class Dashboard:
     # ---- approvals ----------------------------------------------------------------
     # Every request is saved (history.approvals). One still waiting when the dashboard stops is shown again after the
     # restart ("restored": no future); the analyst's decision on it is stored and applied when the operation resumes.
-    async def web_approver(self, tool: str, arguments: dict[str, Any], rationale: str, why: str) -> tuple[bool, str]:
+    async def web_approver(self, tool: str, arguments: dict[str, Any], rationale: str, why: str) -> tuple[bool, str, str]:
+        """(approved, note, who decided: the signed-in user, "" when nobody did)"""
         h = self.harness
         ref = CURRENT_CALL.get()
         conv = h._conv()["id"]
@@ -345,7 +346,7 @@ class Dashboard:
             self.pending.pop(row["id"], None)
             h.emit("approval_resolved", {"id": row["id"], "approved": ok, "note": row["note"], "by": row["decided_by"],
                                          "applied": True})
-            return ok, f"{row['note']} (decided while the operation was interrupted)".strip()
+            return ok, f"{row['note']} (decided while the operation was interrupted)".strip(), row["decided_by"] or ""
         aid = row["id"] if row else uuid.uuid4().hex[:12]
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         entry = {"id": aid, "tool": tool, "arguments": arguments, "rationale": rationale, "why": why,
@@ -373,7 +374,7 @@ class Dashboard:
         by = entry.get("by") or self.cfg.operator
         h.history.approval_update(aid, status=status, note=note[:2000], decided_by=by, decided=time.time())
         h.emit("approval_resolved", {"id": aid, "approved": ok, "note": note, "by": by})
-        return ok, note
+        return ok, note, entry.get("by") or ""
 
     @staticmethod
     def _public(p: dict[str, Any]) -> dict[str, Any]:
@@ -816,7 +817,7 @@ def create_app(dash: Dashboard) -> Starlette:
 
     # -- read --
     async def get_state(request: Request) -> Response:
-        return JSONResponse(dash.state())
+        return JSONResponse({**dash.state(), "user": user_of(request)})
 
     async def events_poll(request: Request) -> Response:
         after = int(request.query_params.get("after", "0"))
@@ -956,7 +957,7 @@ def create_app(dash: Dashboard) -> Starlette:
         editor = str(d.get("editor") or "")
         msg = await asyncio.to_thread(editors.open_file, editor, path)
         dash.harness.audit.record("dashboard_open_file", file=str(path), editor=editor,
-                                  client=request.client.host if request.client else "?")
+                                  client=request.client.host if request.client else "?", by=user_of(request))
         return JSONResponse({"ok": True, "message": msg})
 
     # -- write --
@@ -973,7 +974,9 @@ def create_app(dash: Dashboard) -> Starlette:
             text = pb.read_text(encoding="utf-8") + "\n\n# Details from analyst\n" + (text or "(none)")
         if not text:
             raise ValueError("empty message")
-        if not dash.start_run(playbook or "investigation", lambda: dash.harness.investigate(text, str(d.get("text", "")), playbook),
+        user = user_of(request)
+        if not dash.start_run(playbook or "investigation",
+                              lambda: dash.harness.investigate(text, str(d.get("text", "")), playbook, user),
                               playbook=playbook):
             return JSONResponse({"error": "an operation is already running - wait or press Stop"}, 409)
         return JSONResponse({"ok": True})
@@ -995,7 +998,7 @@ def create_app(dash: Dashboard) -> Starlette:
 
     async def verdict(request: Request) -> Response:
         d = await body(request)
-        ok = dash.harness.set_verdict(str(d["finding_id"]), str(d["verdict"]), str(d.get("note", "")))
+        ok = dash.harness.set_verdict(str(d["finding_id"]), str(d["verdict"]), str(d.get("note", "")), user_of(request))
         dash.emit("case_updated", {"reason": "verdict"})
         return JSONResponse({"ok": ok}, 200 if ok else 404)
 
@@ -1094,7 +1097,7 @@ def create_app(dash: Dashboard) -> Starlette:
         r = int(d["rating"])
         if not 1 <= r <= 5:
             raise ValueError("rating must be 1-5")
-        dash.harness.rate(r, str(d.get("note", "")))
+        dash.harness.rate(r, str(d.get("note", "")), user_of(request))
         dash.emit("rated", {"rating": r})
         return JSONResponse({"ok": True})
 
@@ -1102,7 +1105,7 @@ def create_app(dash: Dashboard) -> Starlette:
         d = await body(request)
         if dash.run_task and not dash.run_task.done():
             return JSONResponse({"error": "cannot switch model during an operation"}, 409)
-        dash.harness.switch_model(str(d["name"]))
+        dash.harness.switch_model(str(d["name"]), user_of(request))
         dash._remember(model=dash.harness.model_name)  # Mordecai starts on it next time too
         dash.emit("model_switched", {"model": dash.harness.model_name})
         return JSONResponse({"ok": True})
@@ -1206,7 +1209,7 @@ def create_app(dash: Dashboard) -> Starlette:
         active = dash.harness.conversation and dash.harness.conversation["id"] == cid
         if active and dash.running():
             raise ValueError("an operation is running in this conversation - stop it first")
-        if not dash.harness.delete_conversation(cid):
+        if not dash.harness.delete_conversation(cid, user_of(request)):
             return JSONResponse({"error": "no such conversation"}, 404)
         if active:
             dash.switch(lambda: None)

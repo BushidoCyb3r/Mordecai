@@ -134,6 +134,7 @@ class Decision:
     reason: str
     rule: str = ""
     approved_by: str = ""
+    by: str = ""  # the signed-in dashboard user who approved or denied it, when the approver names one
 
 
 @dataclass
@@ -185,7 +186,7 @@ def _matches_target(value: str, patterns: list[str]) -> bool:
     return False
 
 
-Approver = Callable[[str, dict[str, Any], str, str], Awaitable[tuple[bool, str]]]
+Approver = Callable[[str, dict[str, Any], str, str], Awaitable[tuple[bool, str] | tuple[bool, str, str]]]  # (approved, note[, who decided])
 # (tool, target value) -> aliases of that target (e.g. a Velociraptor client id -> hostname, fqdn, last IP)
 TargetResolver = Callable[[str, str], Awaitable[list[str]]]
 
@@ -287,6 +288,7 @@ class PolicyGate:
             allowed=decision.allowed,
             reason=decision.reason,
             approved_by=decision.approved_by,
+            **({"by": decision.by} if decision.by else {}),
             rationale=rationale[:2000],
         )
         return decision
@@ -353,10 +355,11 @@ class PolicyGate:
             return Decision("notify", True, why, why)
 
         async with self._approval_lock:
-            ok, note = await self.approver(tool, arguments, rationale, f"[{agent}] {why}")
+            ok, note, *who = await self.approver(tool, arguments, rationale, f"[{agent}] {why}")
+        by = who[0] if who else ""  # the dashboard names the signed-in user; the CLI has only the configured operator
         if ok:
-            return Decision("approve", True, f"approved by analyst: {note}".strip(), why, self.audit.operator)
-        return Decision("approve", False, f"analyst DENIED: {note or 'no reason given'}", why)
+            return Decision("approve", True, f"approved by analyst: {note}".strip(), why, by or self.audit.operator, by)
+        return Decision("approve", False, f"analyst DENIED: {note or 'no reason given'}", why, by=by)
 
 
 # ---- approvers --------------------------------------------------------------

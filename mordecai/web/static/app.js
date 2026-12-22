@@ -403,11 +403,11 @@ function drawSide() {
     navItem("policy", "shield", "Action policy"),
     navItem("connectors", "plug", "Connectors", total ? el("span", { class: "end", text: `${up} / ${total}` }) : null),
     navItem("settings", "sliders", "Settings"));
-  const initials = String(st.operator || "?").split(/[\s._-]+/).filter(Boolean).map((p) => p[0]).join("").slice(0, 2).toUpperCase();
+  const initials = String(st.user || "?").split(/[\s._-]+/).filter(Boolean).map((p) => p[0]).join("").slice(0, 2).toUpperCase();
   const user = el("div", { class: "user" },
     el("span", { class: "avatar-sm", "aria-hidden": "true", text: initials }),
     el("span", { css: { display: "flex", flexDirection: "column", lineHeight: "1.25", minWidth: "0", flex: "1" } },
-      el("span", { class: "ellipsis", css: { fontSize: "13px", fontWeight: "500" }, text: st.operator }),
+      el("span", { class: "ellipsis", css: { fontSize: "13px", fontWeight: "500" }, text: st.user }),
       el("span", { class: "muted", css: { fontSize: "12px" }, text: "Analyst" })),
     el("button", { type: "button", class: "btn btn-ghost icon-btn btn-sm", title: "Sign out", "aria-label": "Sign out", onclick: signOut }, icon("logout", 15)));
   side.append(top, scroll, nav, user);
@@ -623,7 +623,7 @@ async function send(text, playbook, fromComposer) {
     S.ui.input.value = ""; onComposerInput(); S.playbook = ""; renderComposerState();
     if (cid) S.drafts.delete(cid);
   }
-  const mine = S.sent = { root: el("section", { class: "turn sending" }, bubbleRow({ text, playbook }, "Sending…")), text, playbook: playbook || "", busy: true };
+  const mine = S.sent = { root: el("section", { class: "turn sending" }, bubbleRow({ text, playbook }, "Sending…")), text, playbook: playbook || "", by: S.st ? S.st.user : "", busy: true };
   if (S.hero) { S.hero.remove(); S.hero = null; }
   S.ui.feed.append(mine.root); scrollBottom();
   try {
@@ -758,7 +758,7 @@ function newTurn(kind, data, ts) {
     pending: new Map(), approvals: new Map(), cardEls: new Map(), endKey: "", text: data ? data.text : "", playbook: data ? data.playbook : "" };
   t.root = el("section", { class: "turn" });
   if (kind === "analyst") {
-    const who = S.st ? S.st.operator : "You";
+    const who = data.by || (S.st ? S.st.operator : "You"); // messages from before the name was recorded, or from the CLI
     t.root.append(bubbleRow(data, `${who}${data.playbook ? " · playbook " + humanPb(data.playbook) : ""} · ${fmtClock(ts)}`, new Date(ts * 1000).toISOString()));
   } else if (kind === "retro") {
     t.root.append(el("div", { class: "turn-label" }, icon("refresh", 14), "Retrospective"));
@@ -1032,7 +1032,7 @@ function openApproval(id) {
       p.rationale ? md(p.rationale) : el("div", { class: "muted small", text: "The agent gave no rationale. Consider denying until it explains the target, impact and rollback." }),
       el("details", {}, el("summary", { class: "small", css: { cursor: "pointer" }, text: "Arguments" }), el("pre", { class: "code", css: { marginTop: "8px" }, text: JSON.stringify(p.arguments, null, 2) })),
       el("div", {}, el("label", { for: "ap-note", class: "label", css: { display: "block", marginBottom: "6px" }, text: "Note" }), note)],
-    foot: [el("span", { class: "note", text: `Recorded in the hash-chained audit log as ${S.st.operator}.` }), deny, approve],
+    foot: [el("span", { class: "note", text: `Recorded in the hash-chained audit log as ${S.st.user}.` }), deny, approve],
   });
 }
 function syncPending(list) {
@@ -2136,9 +2136,9 @@ const PAGES = {
       const d = r.data || {};
       const detail = d.tool ? `${d.agent_id || d.agent || ""} ${d.tool}${d.tier ? " [" + d.tier + "]" : ""}${d.allowed === false ? " DENIED " + (d.reason || "") : ""}` : JSON.stringify(d).slice(0, 240);
       tb.append(el("tr", {}, el("td", { class: "mono", css: { whiteSpace: "nowrap" }, text: String(r.ts).replace("T", " ").slice(0, 19) }),
-        el("td", { text: r.event }), el("td", { text: r.operator }), el("td", { css: { wordBreak: "break-word" }, text: detail })));
+        el("td", { text: r.event }), el("td", { text: d.by || d.user || r.operator }), el("td", { css: { wordBreak: "break-word" }, text: detail })));
     }
-    root.append(el("div", { class: "table-box" }, el("table", { class: "list" }, el("thead", {}, el("tr", {}, ["Time (UTC)", "Event", "Analyst", "Detail"].map((h) => el("th", { text: h })))), tb)));
+    root.append(el("div", { class: "table-box" }, el("table", { class: "list" }, el("thead", {}, el("tr", {}, ["Time (UTC)", "Event", "By", "Detail"].map((h) => el("th", { text: h })))), tb)));
   },
   async policy(root) {
     const rows = await api("/api/tools");
@@ -2215,7 +2215,7 @@ const PAGES = {
     const st = S.st;
     root.append(pageHead("Settings", "Models live in config/models.yaml and models.local.yaml; other server settings in config/harness.yaml and your policy file (config/policy.local.yaml after install)."));
     root.append(el("div", { class: "card form-grid" },
-      el("span", { class: "label", text: "Analyst" }), el("span", { text: st.operator }),
+      el("span", { class: "label", text: "Signed in as" }), el("span", { text: st.user }),
       el("span", { class: "label", text: "Case" }), el("span", { text: st.case.id }),
       el("span", { class: "label", text: "Posture" }), el("span", { text: st.posture.toUpperCase() + " (set at start with --posture)" }),
       el("span", { class: "label", text: "Session" }), el("span", { class: "mono", text: st.session }),

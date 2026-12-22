@@ -12,7 +12,7 @@ import pytest
 from starlette.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_harness import ScriptedBackend, write_config  # noqa: E402
+from test_harness import TEST_USER, ScriptedBackend, write_config  # noqa: E402
 
 from mordecai import agent as agent_mod  # noqa: E402
 from mordecai.config import load_config  # noqa: E402
@@ -144,6 +144,39 @@ def test_investigation_with_browser_approval(tmp_path, monkeypatch):
         assert audit["verified"]
         denied = [r for r in audit["records"] if r["event"] == "policy_decision" and r["data"]["tool"] == "velociraptor__quarantine_host"]
         assert denied and not denied[0]["data"]["allowed"] and "change window" in denied[0]["data"]["reason"]
+        assert denied[0]["data"]["by"] == TEST_USER and denied[0]["operator"] == "tester"
+
+
+def test_dashboard_actions_name_the_signed_in_user(tmp_path, monkeypatch):
+    """The dashboard account (TEST_USER), not the configured operator ("tester"), is shown and recorded."""
+    call = [("velociraptor__quarantine_host", {"client_id": "C.1111111111111111"})]
+    dash, app = make(tmp_path, monkeypatch, {"lead": [("Action summary: quarantine ws01.", call), ("Done.", [])]})
+    dash.cfg.orchestration["lead_tools"] = ["*"]
+    dash.harness.policy.posture = "respond"
+    with TestClient(app) as c:
+        login(c)
+        st = c.get("/api/state").json()
+        assert st["user"] == TEST_USER and st["operator"] == "tester"
+        c.post("/api/message", json={"text": "contain ws01"}, headers=H)
+        req, evs = wait_for(c, "approval_request")
+        assert next(e for e in evs if e["kind"] == "analyst_message")["data"]["by"] == TEST_USER
+        c.post(f"/api/approvals/{req['data']['id']}", json={"approve": True}, headers=H)
+        wait_for(c, "run_end")
+        dash.harness.case.add_finding("Odd PowerShell", "medium", "encoded command")
+        c.post("/api/verdict", json={"finding_id": dash.harness.case.data["findings"][0]["id"], "verdict": "benign"}, headers=H)
+        c.post("/api/rate", json={"rating": 4}, headers=H)
+        deadline = time.time() + 10
+        while c.get("/api/state").json()["running"] and time.time() < deadline:
+            time.sleep(0.05)
+        conv = c.get("/api/state").json()["conversation"]["id"]
+        assert c.post(f"/api/conversations/{conv}/delete", json={"confirm": conv}, headers=H).json()["ok"]
+        audit = c.get("/api/audit").json()
+        assert audit["verified"]
+        by = {r["event"]: r["data"].get("by") for r in audit["records"] if r["data"].get("tier", "approve") == "approve"}
+        for event in ("policy_decision", "finding_verdict", "session_rating", "conversation_deleted"):
+            assert by[event] == TEST_USER, event
+        approved = next(r["data"] for r in audit["records"] if r["event"] == "policy_decision" and r["data"]["tier"] == "approve")
+        assert approved["allowed"] and approved["approved_by"] == TEST_USER
 
 
 def test_stop_repairs_history(tmp_path, monkeypatch):

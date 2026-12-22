@@ -226,9 +226,9 @@ on which model, is your organization's decision, not this project's.
   *Credential redaction*); it does nothing for personal data, host names or other sensitive content.
 - **Training exports keep real data.** `mordecai export-training` writes whole transcripts, evidence excerpts
   included. Treat the output with the same handling as the case data, and export only where that is allowed.
-- **No per-user identity yet.** The dashboard has one account, and the CLI records the configured operator
-  (`MORDECAI_OPERATOR`) without authenticating it (see *Known limits*), so an approval is not tied to an authenticated
-  individual. Where your rules require each user to be uniquely identified and authenticated, the harness does
+- **No per-user identity yet.** The dashboard has one account, which a team may share, and the CLI records the
+  configured operator (`MORDECAI_OPERATOR`) without authenticating it (see *Known limits*), so an approval is not always
+  tied to one authenticated individual. Where your rules require each user to be uniquely identified and authenticated, the harness does
   not meet them yet.
 
 ## Expert agents: Mordecai and subagents
@@ -819,9 +819,10 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md): privately, through Gi
 - The dashboard serves one case per process. Run several on different ports for parallel cases.
 - **FIPS-mode hosts:** the dashboard account uses PBKDF2-SHA256, which FIPS mode allows. An account created by
   an earlier version (scrypt) cannot sign in on a FIPS-mode host: run `mordecai account passwd` there to rewrite it.
-- **One dashboard account, by design.** Approval records, steer, stop, and skill and memory reviews made in the
-  dashboard name the signed-in dashboard user; the policy audit entries, CLI actions and conversation deletions name the
-  configured operator. Per-analyst
+- **One dashboard account, by design.** What you do in the dashboard (messages, approvals, verdicts, ratings, model
+  switches, steer, stop, deletions, and skill and memory reviews) is recorded with the signed-in user's name, in the
+  audit entry's `by`. Its `operator` field, CLI actions and what the agents do by themselves name the configured
+  operator (`MORDECAI_OPERATOR`). Per-analyst
   identity (smart-card / client-certificate login, roles) is not planned: the harness is meant for one operator, or a team
   sharing that account.
 - **Resuming re-runs a tool call that was in flight.** Results that came back before the interruption are kept, but

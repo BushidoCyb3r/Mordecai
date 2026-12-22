@@ -10,7 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_accessibility import CHROME, Served  # noqa: E402
-from test_harness import ScriptedBackend, write_config  # noqa: E402
+from test_harness import TEST_USER, ScriptedBackend, write_config  # noqa: E402
 
 GAP = "(S.ui.feedScroll.scrollHeight - S.ui.feedScroll.scrollTop - S.ui.feedScroll.clientHeight)"
 # every sentence differs: the loop guard cuts off a reply that repeats itself
@@ -46,9 +46,14 @@ def test_feed_reload_scroll_expand_and_send(tmp_path, monkeypatch):
         c.js(SETTLE)
         assert c.js(GAP) <= 1
 
+        # the sidebar names the signed-in user, not the configured operator; older messages without a name keep it
+        assert c.js("document.querySelector('.user .ellipsis').textContent") == TEST_USER
+        assert c.js("document.querySelector('.feed .bubble-meta').textContent").startswith("tester")
+
         # your message shows before the server has answered
         assert c.js("S.ui.input.value = 'go'; sendOrStop(true); document.querySelector('.sending .bubble').textContent") == "go"
         c.wait("!!document.querySelector('.answer.live') && !document.querySelector('.sending')")
+        assert c.js("S.turn.root.querySelector('.bubble-meta').textContent").startswith(TEST_USER)
 
         # reloading during a reply shows its text so far, and it keeps growing
         c.js("window.beforeReload = true; location.reload(); true")
