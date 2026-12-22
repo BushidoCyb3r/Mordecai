@@ -6,6 +6,12 @@ page show the build that is running.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-22
+
+### Added
+- The flask pours a glowing drop when you send the first message in a new conversation.
+  The message goes out immediately. The one-second animation respects your reduced-motion setting.
+
 ## [0.5.0] - 2026-12-22
 
 ### Added

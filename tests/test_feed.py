@@ -170,3 +170,28 @@ def test_conversation_start_drawers_and_time_chart(tmp_path, monkeypatch):
           table.rows[2].cells[0].textContent = t;
           return !timeChart(table);
         })""")
+
+
+@pytest.mark.skipif(CHROME is None, reason="no Chrome/Chromium on this host")
+def test_flask_pours_only_on_first_send(tmp_path, monkeypatch):
+    from mordecai import agent as agent_mod
+    from mordecai.config import load_config
+    from mordecai.web.app import Dashboard
+
+    fake = ScriptedBackend({"lead": [("Done.", [])] * 3})
+    monkeypatch.setattr(agent_mod, "make_backend", lambda profile: fake)
+    with Served(Dashboard(load_config(write_config(tmp_path)), "FEED-4", token="test-token"), tmp_path) as c:
+        c.wait("S.connected && S.ui.flask.offsetWidth")
+        c.js("S.ui.sendBtn.click()")
+        assert c.js("!S.sent && !document.querySelector('.pour')")
+        submit = """S.ui.input.value = 'Review alerts'; S.ui.sendBtn.click();
+                    [!!document.querySelector('.sending .bubble'), !!document.querySelector('.pour')]"""
+        assert c.js(submit) == [True, True]
+        c.wait("!document.querySelector('.pour') && S.turns.length === 1 && !S.running && !!S.st.conversation")
+        assert c.js(submit) == [True, False]
+        c.wait("S.turns.length === 2 && !S.running && !S.turn.running")
+        c.send("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-reduced-motion", "value": "reduce"}]})
+        c.js("newConversation()")
+        c.wait("calmMotion.matches && !S.st.conversation && S.ui.flask.offsetWidth")
+        assert c.js(submit) == [True, False]
+        c.wait("S.turns.length === 1 && !S.running && !S.turn.running")
