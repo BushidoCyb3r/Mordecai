@@ -98,3 +98,33 @@ def test_feed_reload_scroll_expand_and_send(tmp_path, monkeypatch):
           return box.firstChild.innerHTML === withCaret(md(s)).innerHTML; })()""")
         assert c.js(r"""(() => { const box = el("div"), s = "```\n" + "x = 1\n".repeat(500);
           drawLive(box, s); return drawLive(box, s + "y = 2\n".repeat(50)); })()""") is False
+
+
+@pytest.mark.skipif(CHROME is None, reason="no Chrome/Chromium on this host")
+def test_an_older_state_does_not_hide_a_waiting_approval(tmp_path, monkeypatch):
+    """/api/state answered before the approval request but arriving after it: the approval stays on the page."""
+    from mordecai import agent as agent_mod
+    from mordecai.config import load_config
+    from mordecai.web.app import Dashboard
+
+    cfg = load_config(write_config(tmp_path))
+    cfg.orchestration["lead_tools"] = ["*"]
+    call = [("velociraptor__quarantine_host", {"client_id": "C.1111111111111111"})]
+    fake = ScriptedBackend({"lead": [("Action summary: quarantine ws01.", call), ("Done.", [])]})
+    monkeypatch.setattr(agent_mod, "make_backend", lambda profile: fake)
+    dash = Dashboard(cfg, "FEED-2", token="test-token")
+    dash.harness.policy.posture = "respond"
+    with Served(dash, tmp_path) as c:
+        c.wait("S.connected")
+        # hold one state answer from before the message, and hand it to the next refresh
+        c.js("api('/api/state').then((st) => { window.older = st; return true; })")
+        c.js("S.ui.input.value = 'contain ws01'; sendOrStop(true); true")
+        c.wait("S.pending.size === 1")
+        c.js(SETTLE)  # the refreshes the message started are done
+        c.js("""(async () => { const real = api; let held = window.older;
+          api = async (p, ...a) => { if (p === '/api/state' && held) { const st = held; held = null; return st; } return real(p, ...a); };
+          try { await refreshState(); } finally { api = real; } return held === null; })()""")
+        assert c.js("[S.pending.size, S.running, !S.ui.banner.hidden]") == [1, True, True]
+        assert "No longer pending" not in c.js("S.ui.feed.textContent")
+        c.js("decide([...S.pending.keys()][0], false, 'no').then(() => true)")
+        c.wait("!S.pending.size && !S.running")

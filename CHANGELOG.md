@@ -7,6 +7,8 @@ page show the build that is running.
 ## [Unreleased]
 
 ### Fixed
+- Dashboard: an approval request could disappear from the page while it was still waiting (its card said "No longer
+  pending"), when it arrived during a status refresh. Reloading the page brought it back.
 - Dashboard: the sidebar, your messages, Settings and the approval window show the name you signed in with, not the
   configured operator. The Audit log page's **By** column shows who did each thing, where that was recorded.
 - Audit log: approvals and denials, finding verdicts, ratings, model switches, opened files and conversation deletions
