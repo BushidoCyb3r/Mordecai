@@ -261,7 +261,7 @@ function tailLine(s, n = 140) {
 
 /* ================================================================ state */
 const S = {
-  st: null, convs: [], view: "ops", lastSeq: 0, es: null, connected: false,
+  st: null, convs: [], view: "ops", lastSeq: 0, stateSeq: 0, es: null, connected: false,
   replaying: false, loading: false, buffer: [], feedStart: 0,
   pending: new Map(), approvalCards: new Map(),
   subs: new Map(), turns: [], turn: null, hero: null,
@@ -1226,10 +1226,13 @@ const H = {
   case_switched(d, ev) { if (!S.replaying && !ev.replay) reloadOnce(); }, // live only: a replayed one would loop
   ready() { scheduleRefresh(); },
 };
+// What these events change is also in /api/state: a state from before the newest of them must not undo it.
+const STATE_KINDS = new Set(["approval_request", "approval_resolved", "run_start", "run_end"]);
 function onEvent(ev) {
   if (S.loading) { S.buffer.push(ev); return; }
   if (ev.seq <= S.lastSeq) return;
   S.lastSeq = ev.seq;
+  if (STATE_KINDS.has(ev.kind)) S.stateSeq = ev.seq;
   const h = H[ev.kind];
   if (h) { try { h(ev.data || {}, ev); } catch (e) { console.error(ev.kind, e); } }
 }
@@ -1411,8 +1414,15 @@ function applyState(st) {
   settleSubs(st);
   return prevCase !== JSON.stringify(st.case);
 }
+// The server's state, asked for again when an approval or a run changed while the answer was on its way: applying the
+// older answer would take a waiting approval off the page. (Bounded: numbers start over when the server restarts.)
+async function fetchState() {
+  let st = await api("/api/state");
+  for (let i = 0; i < 4 && (st.last_seq || 0) < S.stateSeq; i++) st = await api("/api/state");
+  return st;
+}
 async function refreshState() {
-  const st = await api("/api/state");
+  const st = await fetchState();
   const caseChanged = applyState(st);
   renderSide(); renderHeader(); renderBanner(); renderResume(); renderStatus(); renderComposerState(); renderSubframe();
   if (caseChanged && !S.insp.thread) renderInsp();
@@ -2211,7 +2221,7 @@ const PAGES = {
           try { await api(`/api/tools/onboarded/${encodeURIComponent(t.name)}/retire`, {}); toast(`${t.name} retired`); renderPage("connectors"); } catch (e) { toast(e.message, true); } } }, "Retire") : null)))))));
   },
   async settings(root) {
-    try { applyState(await api("/api/state")); } catch (e) { /* render what we have */ } // picks up edits to models.yaml
+    try { applyState(await fetchState()); } catch (e) { /* render what we have */ } // picks up edits to models.yaml
     const st = S.st;
     root.append(pageHead("Settings", "Models live in config/models.yaml and models.local.yaml; other server settings in config/harness.yaml and your policy file (config/policy.local.yaml after install)."));
     root.append(el("div", { class: "card form-grid" },
