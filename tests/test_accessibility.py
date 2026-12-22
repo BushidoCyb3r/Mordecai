@@ -129,7 +129,7 @@ class Chrome:
                 return m.get("result", {})
 
     def open(self, url: str) -> None:
-        target = self.send("Target.createTarget", {"url": "about:blank"}, session=False)["targetId"]
+        target = self.send("Target.createTarget", {"url": "about:blank"}, session=False, timeout=60)["targetId"]  # a busy CI host starts Chrome slowly
         self.sid = self.send("Target.attachToTarget", {"targetId": target, "flatten": True}, session=False)["sessionId"]
         for m in ("Page.enable", "Runtime.enable"):
             self.send(m)
