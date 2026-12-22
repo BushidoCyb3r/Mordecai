@@ -539,6 +539,7 @@ function buildOps() {
   ui.status = el("div", { class: "statusbar" });
   ui.shortcuts = el("div", { class: "pb-grid" });
   ui.flask = logo(91);
+  preparePour(ui.flask.src).catch(() => {});  // A missing logo must never delay a message.
   const hero = el("div", { class: "hero" }, el("div", { class: "art" }, ui.flask), el("h2", { text: "What should we investigate?" }));
   const dock = el("div", { class: "dock" }, el("div", { class: "dock-inner" }, hero, ui.subframe, form, ui.shortcuts));
   v.append(top, ui.resume, ui.banner, ui.feedScroll, dock, ui.status);
@@ -709,18 +710,26 @@ async function sendOrStop(fromKey) {
   if (!text && !S.playbook) { S.ui.input.focus(); return; }
   await send(text, S.playbook, true);
 }
-// The welcome screen disappears as soon as the message lands. Only the glass turns, keeping the liquid level.
+// WebKit loses gradients on external SVG fragments. Keep the artwork and its definitions in one SVG.
+async function preparePour(src) {
+  const res = await fetch(src, { mode: "same-origin", redirect: "error" });
+  if (!res.ok || !res.headers.get("Content-Type")?.startsWith("image/svg+xml")) return;
+  const svg = new DOMParser().parseFromString(await res.text(), "image/svg+xml").documentElement;
+  const vessel = svg.querySelector("#m-vessel"), detail = svg.querySelector("#m-detail");
+  if (!vessel || !detail) return;
+  // Rotate the glass around the liquid, which stays level.
+  const glass = svgEl("g", { class: "glass" });
+  glass.append(vessel, svgEl("rect", { class: "neck", x: 55, y: 31, width: 18, height: 23, rx: 3 }), detail);
+  svg.append(glass);
+  S.ui.pourArt = svg;
+}
 function pourFlask(start) {
+  if (!S.ui.pourArt) return;
   const end = S.ui.input.getBoundingClientRect().top;
   if (end <= start.bottom) return;
-  const use = (part) => svgEl("use", { href: S.ui.flask.src + "#m-" + part });
-  const svg = svgEl("svg", { viewBox: "0 0 128 128" });
-  const glass = svgEl("g", { class: "glass" });
-  glass.append(use("vessel"), svgEl("rect", { class: "neck", x: 55, y: 31, width: 18, height: 23, rx: 3 }), use("detail"));
-  svg.append(use("halo"), use("contents"), glass, use("stopper"));
   const pour = el("div", { class: "pour", "aria-hidden": "true",
     css: { left: start.left + "px", top: start.top + "px", width: start.width + "px" },
-    onanimationend: () => pour.remove(), onanimationcancel: () => pour.remove() }, svg);
+    onanimationend: () => pour.remove(), onanimationcancel: () => pour.remove() }, S.ui.pourArt.cloneNode(true));
   // At full tilt the lip is 82% of the way down the logo.
   pour.style.setProperty("--fall", (end - start.top - .82 * start.width) + "px");
   $("view-ops").append(pour);

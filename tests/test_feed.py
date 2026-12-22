@@ -181,12 +181,18 @@ def test_flask_pours_only_on_first_send(tmp_path, monkeypatch):
     fake = ScriptedBackend({"lead": [("Done.", [])] * 3})
     monkeypatch.setattr(agent_mod, "make_backend", lambda profile: fake)
     with Served(Dashboard(load_config(write_config(tmp_path)), "FEED-4", token="test-token"), tmp_path) as c:
-        c.wait("S.connected && S.ui.flask.offsetWidth")
+        c.wait("S.connected && S.ui.pourArt && S.ui.flask.offsetWidth")
         c.js("S.ui.sendBtn.click()")
         assert c.js("!S.sent && !document.querySelector('.pour')")
         submit = """S.ui.input.value = 'Review alerts'; S.ui.sendBtn.click();
                     [!!document.querySelector('.sending .bubble'), !!document.querySelector('.pour')]"""
         assert c.js(submit) == [True, True]
+        # WebKit drops gradient fills when the animation references parts of an external SVG.
+        assert c.js("""(() => {
+          const svg = document.querySelector('.pour svg');
+          return ['m-liquid', 'm-glow', 'm-tag', 'm-glass', 'm-cork'].every(id =>
+            svg.querySelector('#' + id + ' stop') && svg.querySelector('[fill="url(#' + id + ')"]'));
+        })()""")
         c.wait("!document.querySelector('.pour') && S.turns.length === 1 && !S.running && !!S.st.conversation")
         assert c.js(submit) == [True, False]
         c.wait("S.turns.length === 2 && !S.running && !S.turn.running")

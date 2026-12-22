@@ -299,7 +299,7 @@ button.step:hover { background: var(--hover); }
 .pour svg { display: block; width: 100%; overflow: visible; filter: drop-shadow(0 0 18px #e0242c55); animation: pour-away var(--duration) both; }
 .pour .glass { transform-origin: 64px 82px; animation: pour-tip var(--duration) both; }
 .pour .neck { fill: #f33948; animation: pour-fill var(--duration) both; }
-.pour svg > use:last-child { animation: uncork var(--duration) both; }
+.pour #m-stopper { animation: uncork var(--duration) both; }
 .pour::after {
   content: ""; position: absolute; left: 50%; top: 82%; width: 12%; aspect-ratio: 1; border-radius: 0 50% 50%;
   background: radial-gradient(circle at 65% 65%, #ffd5d8, #ff4452 35%, #d4121c 80%);
