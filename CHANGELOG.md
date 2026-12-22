@@ -6,6 +6,16 @@ page show the build that is running.
 
 ## [Unreleased]
 
+### Changed
+- Dashboard: a streamed reply flows in evenly and only its unfinished end is redrawn, so long replies stay smooth.
+- Dashboard: your message appears as soon as you send it. If the server refuses it, its text returns to the message box.
+- Dashboard: scrolling up during a reply, by any amount, stops the feed from following it until you return to the end.
+
+### Fixed
+- Dashboard: reloading the page during a reply showed none of its text until it was finished.
+- Dashboard: a conversation with long replies opened above its end instead of at it.
+- Dashboard: opening a step or the work list keeps the row you clicked in place.
+
 ## [0.4.2] - 2026-12-20
 
 ### Added

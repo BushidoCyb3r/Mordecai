@@ -196,6 +196,7 @@ input[type=checkbox] { accent-color: var(--red); }
 .bubble-row { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .bubble { max-width: min(600px, 88%); background: var(--elev); border: 1px solid var(--line); border-radius: 14px 14px 4px 14px; padding: 10px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .bubble-meta { font-size: 12px; color: var(--text-3); }
+.sending .bubble { opacity: .7; }
 .lead { display: flex; gap: 12px; }
 .avatar { width: 30px; height: 30px; border-radius: 9px; flex: none; display: flex; align-items: center; justify-content: center; background: var(--bg-2); border: 1px solid var(--line); }
 .lead-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
