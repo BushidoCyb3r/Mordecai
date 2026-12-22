@@ -294,6 +294,42 @@ button.step:hover { background: var(--hover); }
 .pb-card { border-color: var(--line); border-radius: 24px; background: transparent; height: 42px; padding: 0 16px; color: var(--text-2); font-size: 14px; gap: 9px; }
 .pb-card svg { color: #fb767d; }
 
+/* The neck swings around the center of the bowl (64,82 in the 128px logo). */
+.pour { --duration: 1s; position: fixed; z-index: 4; pointer-events: none; }
+.pour svg { display: block; width: 100%; overflow: visible; filter: drop-shadow(0 0 18px #e0242c55); animation: pour-away var(--duration) both; }
+.pour .glass { transform-origin: 64px 82px; animation: pour-tip var(--duration) both; }
+.pour .neck { fill: #f33948; animation: pour-fill var(--duration) both; }
+.pour svg > use:last-child { animation: uncork var(--duration) both; }
+.pour::after {
+  content: ""; position: absolute; left: 50%; top: 82%; width: 12%; aspect-ratio: 1; border-radius: 0 50% 50%;
+  background: radial-gradient(circle at 65% 65%, #ffd5d8, #ff4452 35%, #d4121c 80%);
+  box-shadow: 0 0 14px #ff384d; animation: pour-drop var(--duration) both;
+}
+@keyframes uncork {
+  0% { opacity: 1; }
+  18%, 100% { transform: translate(8px,-32px) rotate(6deg); opacity: 0; }
+}
+@keyframes pour-tip {
+  0%, 10% { transform: rotate(0); }
+  44%, 64% { transform: rotate(-115deg); }
+  100% { transform: rotate(-80deg); }
+}
+@keyframes pour-fill {
+  0%, 32%, 68%, 100% { opacity: 0; }
+  42%, 56% { opacity: .95; }
+}
+@keyframes pour-away {
+  0%, 10% { transform: none; }
+  44%, 64% { transform: translateX(36%); opacity: 1; }
+  90%, 100% { transform: translateX(36%) scale(.84); opacity: 0; }
+}
+@keyframes pour-drop {
+  0%, 43% { transform: translate(-50%, -30%) rotate(45deg) scale(0); }
+  54% { transform: translate(-50%, -30%) rotate(45deg); animation-timing-function: ease-in; }
+  90% { transform: translate(-50%, calc(var(--fall) - 50%)) rotate(45deg); opacity: 1; }
+  100% { transform: translate(-50%, calc(var(--fall) - 50%)) scale(4, .25); opacity: 0; }
+}
+
 /* dock: subagents frame + composer + status */
 .dock { flex: none; padding: 6px 24px; max-height: 58dvh; overflow-y: auto; }
 .dock-inner { width: 100%; max-width: 748px; margin: 0 auto; display: flex; flex-direction: column; gap: 8px; }

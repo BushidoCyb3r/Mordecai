@@ -538,7 +538,8 @@ function buildOps() {
     el("div", { class: "composer-bar" }, ui.pbBtn, ui.modelBtn, ui.sendBtn));
   ui.status = el("div", { class: "statusbar" });
   ui.shortcuts = el("div", { class: "pb-grid" });
-  const hero = el("div", { class: "hero" }, el("div", { class: "art" }, logo(91)), el("h2", { text: "What should we investigate?" }));
+  ui.flask = logo(91);
+  const hero = el("div", { class: "hero" }, el("div", { class: "art" }, ui.flask), el("h2", { text: "What should we investigate?" }));
   const dock = el("div", { class: "dock" }, el("div", { class: "dock-inner" }, hero, ui.subframe, form, ui.shortcuts));
   v.append(top, ui.resume, ui.banner, ui.feedScroll, dock, ui.status);
   $("main").insertBefore(sidebarButton(), $("view-page"));
@@ -708,23 +709,43 @@ async function sendOrStop(fromKey) {
   if (!text && !S.playbook) { S.ui.input.focus(); return; }
   await send(text, S.playbook, true);
 }
+// The welcome screen disappears as soon as the message lands. Only the glass turns, keeping the liquid level.
+function pourFlask(start) {
+  const end = S.ui.input.getBoundingClientRect().top;
+  if (end <= start.bottom) return;
+  const use = (part) => svgEl("use", { href: S.ui.flask.src + "#m-" + part });
+  const svg = svgEl("svg", { viewBox: "0 0 128 128" });
+  const glass = svgEl("g", { class: "glass" });
+  glass.append(use("vessel"), svgEl("rect", { class: "neck", x: 55, y: 31, width: 18, height: 23, rx: 3 }), use("detail"));
+  svg.append(use("halo"), use("contents"), glass, use("stopper"));
+  const pour = el("div", { class: "pour", "aria-hidden": "true",
+    css: { left: start.left + "px", top: start.top + "px", width: start.width + "px" },
+    onanimationend: () => pour.remove(), onanimationcancel: () => pour.remove() }, svg);
+  // At full tilt the lip is 82% of the way down the logo.
+  pour.style.setProperty("--fall", (end - start.top - .82 * start.width) + "px");
+  $("view-ops").append(pour);
+  return pour;
+}
 // Your message shows at once, marked "Sending"; the server's analyst_message event replaces it with the real turn.
 // If the server refuses it, the message goes away again and its text returns to the message box.
 async function send(text, playbook, fromComposer) {
   if (S.sent && S.sent.busy) { toast("Your last message is still being sent", true); return; }
   dropSent();
   const cid = S.st && S.st.conversation ? S.st.conversation.id : "";
+  const flask = fromComposer && !cid && !calmMotion.matches ? S.ui.flask.getBoundingClientRect() : null;
   if (fromComposer) {
     S.ui.input.value = ""; onComposerInput(); S.playbook = ""; renderComposerState();
     if (cid) S.drafts.delete(cid);
   }
   const mine = S.sent = { root: el("section", { class: "turn sending" }, bubbleRow({ text, playbook }, "Sending…")), text, playbook: playbook || "", by: S.st ? S.st.user : "", busy: true };
   S.ui.feed.append(mine.root); scrollBottom();
+  const pour = flask?.width && pourFlask(flask);
   try {
     await api("/api/message", { text, playbook: mine.playbook });
     mine.busy = false;
   } catch (e) {
     mine.busy = false;
+    if (pour) pour.remove();
     if (S.sent === mine) dropSent();
     if (fromComposer) {
       const now = S.st && S.st.conversation ? S.st.conversation.id : "";
