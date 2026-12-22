@@ -139,6 +139,14 @@ class Dashboard:
             except asyncio.QueueFull:
                 self.subscribers.discard(q)
 
+    def end_streams(self) -> None:
+        """End every open page's event stream; they never end by themselves."""
+        for q in list(self.subscribers):
+            try:
+                q.put_nowait(None)
+            except asyncio.QueueFull:  # a page that stopped reading: the shutdown timeout ends it
+                pass
+
     def _track_live(self, d: dict[str, Any]) -> None:
         aid = str(d.get("agent_id") or "")
         if d.get("reset"):
@@ -838,6 +846,8 @@ def create_app(dash: Dashboard) -> Starlette:
                         break
                     try:
                         e = await asyncio.wait_for(q.get(), 15)
+                        if e is None:  # the dashboard is stopping (end_streams)
+                            break
                         yield f"id: {e['seq']}\ndata: {json.dumps(e, default=str)}\n\n"
                     except asyncio.TimeoutError:
                         yield ": keepalive\n\n"
@@ -1397,11 +1407,23 @@ class SecurityHeaders:
         await self.app(scope, receive, send_wrapper)
 
 
+def make_server(dash: Dashboard, **options: Any):
+    """The dashboard's uvicorn server. Stopping it ends the pages' event streams first: uvicorn waits for open requests,
+    so an open page would hold every stop up until the timeout cancels its stream, with a traceback in the log."""
+    import uvicorn
+
+    class Server(uvicorn.Server):
+        async def shutdown(self, sockets=None) -> None:
+            dash.end_streams()
+            await super().shutdown(sockets)
+
+    dash.server = Server(uvicorn.Config(create_app(dash), log_level="warning", timeout_graceful_shutdown=3, **options))
+    return dash.server
+
+
 def serve(cfg: HarnessConfig, case_id: str, model: str | None, posture: str | None, host: str, port: int,
           tls_cert: str = "", tls_key: str = "", allow_plaintext: bool = False, conversation_id: str | None = None,
           new_conversation: bool = False, run_dir: str = "") -> None:
-    import uvicorn
-
     loopback = host in ("127.0.0.1", "localhost", "::1")
     if not loopback and not (tls_cert and tls_key) and not allow_plaintext:
         raise SystemExit("refusing to serve the dashboard on a non-loopback address without TLS "
@@ -1425,11 +1447,7 @@ def serve(cfg: HarnessConfig, case_id: str, model: str | None, posture: str | No
           f"  open: {link}\n"
           f"  sign in with this start's access token plus the dashboard account's username and password.\n"
           f"  (the token is new at every start; keep it private. Ctrl+C to stop.)\n", flush=True)
-    server = uvicorn.Server(uvicorn.Config(create_app(dash), host=host, port=port, log_level="warning",
-                                          ssl_certfile=tls_cert or None, ssl_keyfile=tls_key or None,
-                                          timeout_graceful_shutdown=3))
-    dash.server = server
-    server.run()
+    make_server(dash, host=host, port=port, ssl_certfile=tls_cert or None, ssl_keyfile=tls_key or None).run()
     if dash.relaunch:  # the Settings page moved the address: same process, same token, new socket
         print(f"\n  moving to the new address; the access token stays the same\n", flush=True)
         os.execv(sys.executable, [sys.executable, *dash.relaunch])

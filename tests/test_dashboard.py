@@ -226,3 +226,38 @@ def test_playbook_names_are_plain_names(tmp_path, monkeypatch):
         for pb in ("../playbooks/vulnerability_assessment", "../prompts/core", "Triage"):
             r = c.post("/api/message", json={"text": "go", "playbook": pb}, headers=H)
             assert r.status_code == 400 and "unknown playbook" in r.json()["error"], pb
+
+
+def test_stopping_with_a_page_open_is_quick_and_clean(tmp_path, monkeypatch, capsys):
+    """An open page's event stream never ends by itself: stopping ends it, instead of waiting for the timeout."""
+    import socket
+    import threading
+
+    import httpx
+
+    from mordecai.web.app import make_server
+
+    dash, _ = make(tmp_path, monkeypatch, {})
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = make_server(dash, host="127.0.0.1", port=port)
+    th = threading.Thread(target=server.run, daemon=True)
+    th.start()
+    deadline = time.time() + 30
+    while not server.started and time.time() < deadline:
+        time.sleep(0.05)
+    assert server.started
+    with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=20) as c:
+        assert login(c).status_code == 200
+        with c.stream("GET", "/api/events?after=0") as r:
+            lines = r.iter_lines()
+            assert next(lines).startswith("id: ") and dash.subscribers
+            server.should_exit = True
+            t0 = time.time()
+            for _ in lines:  # ends without an error
+                pass
+            assert time.time() - t0 < 2
+    th.join(20)
+    assert not th.is_alive() and not dash.subscribers
+    assert "ERROR" not in capsys.readouterr().err  # where uvicorn logs
