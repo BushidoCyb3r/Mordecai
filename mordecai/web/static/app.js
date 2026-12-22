@@ -268,6 +268,8 @@ const S = {
   insp: { open: pref("insp", "1") === "1", tab: "findings", thread: null },
   subframeOpen: null, playbook: "", running: false, runLabel: "", telemetry: null, audit: null,
   drafts: new Map(), queued: new Map(), dialogs: [], menu: null, ui: {},
+  follow: true, feedTop: 0, feedHeight: 0, // the feed keeps to its newest line until you scroll up
+  sent: null,             // { root, text, playbook, busy }: your message, shown before the server has confirmed it
   live: new Map(),        // agent_id -> { text, seq }: the reply being streamed right now
   stopArmed: new Map(),   // subagent id -> time until which "Confirm stop" stays armed (survives re-renders)
   announced: new Set(),   // approval ids already announced to screen readers
@@ -456,6 +458,17 @@ function buildOps() {
   ui.status = el("div", { class: "statusbar" });
   const dock = el("div", { class: "dock" }, el("div", { class: "dock-inner" }, ui.subframe, form, ui.status));
   v.append(top, ui.resume, ui.banner, ui.feedScroll, dock);
+  // Opening a step or the work list is reading: stop following, and keep the row you clicked where it is (the
+  // browser's scroll anchoring may keep the text below it in place instead).
+  let clicked = null;
+  ui.feed.addEventListener("click", (e) => {
+    const row = e.target.closest(".expandable, .work-head");
+    clicked = row && { row, top: row.getBoundingClientRect().top };
+    if (row) S.follow = false;
+  }, true);
+  ui.feed.addEventListener("click", () => { if (clicked) ui.feedScroll.scrollTop += clicked.row.getBoundingClientRect().top - clicked.top; clicked = null; });
+  // Turns get their real height only when they come into view (content-visibility): stay at the end when they do.
+  if ("ResizeObserver" in window) new ResizeObserver(() => { if (S.follow && !S.replaying && ui.feedScroll.clientHeight) scrollBottom(); }).observe(ui.feed);
 }
 function renderHeader() {
   const st = S.st; if (!st) return;
@@ -588,25 +601,48 @@ function onComposerKey(e) { if (e.key === "Enter" && !e.shiftKey && !e.isComposi
 // While Mordecai works, Enter and the send button queue the message; only the button with nothing typed stops it.
 async function sendOrStop(fromKey) {
   const text = S.ui.input.value.trim();
-  if (S.running) {
+  if (S.running || (S.sent && S.sent.busy)) {
     if (text || S.playbook) {
       queueList(true).push({ text, playbook: S.playbook || "" });
       S.ui.input.value = ""; onComposerInput(); S.playbook = ""; renderComposerState();
       if (S.st && S.st.conversation) S.drafts.delete(S.st.conversation.id);
       toast("Queued. It is sent when Mordecai finishes.");
-    } else if (!fromKey) { try { await api("/api/stop", {}); } catch (e) { toast(e.message, true); } }
+    } else if (!fromKey && S.running) { try { await api("/api/stop", {}); } catch (e) { toast(e.message, true); } }
     return;
   }
   if (!text && !S.playbook) { S.ui.input.focus(); return; }
-  await send(text, S.playbook);
+  await send(text, S.playbook, true);
 }
-async function send(text, playbook) {
-  try {
-    await api("/api/message", { text, playbook: playbook || "" });
+// Your message shows at once, marked "Sending"; the server's analyst_message event replaces it with the real turn.
+// If the server refuses it, the message goes away again and its text returns to the message box.
+async function send(text, playbook, fromComposer) {
+  if (S.sent && S.sent.busy) { toast("Your last message is still being sent", true); return; }
+  dropSent();
+  const cid = S.st && S.st.conversation ? S.st.conversation.id : "";
+  if (fromComposer) {
     S.ui.input.value = ""; onComposerInput(); S.playbook = ""; renderComposerState();
-    if (S.st && S.st.conversation) S.drafts.delete(S.st.conversation.id);
-  } catch (e) { toast(e.message, true); }
+    if (cid) S.drafts.delete(cid);
+  }
+  const mine = S.sent = { root: el("section", { class: "turn sending" }, bubbleRow({ text, playbook }, "Sending…")), text, playbook: playbook || "", busy: true };
+  if (S.hero) { S.hero.remove(); S.hero = null; }
+  S.ui.feed.append(mine.root); scrollBottom();
+  try {
+    await api("/api/message", { text, playbook: mine.playbook });
+    mine.busy = false;
+  } catch (e) {
+    mine.busy = false;
+    if (S.sent === mine) { dropSent(); showHero(); }
+    if (fromComposer) {
+      const now = S.st && S.st.conversation ? S.st.conversation.id : "";
+      if (now !== cid) { if (cid && !S.drafts.get(cid)) S.drafts.set(cid, text); }
+      else if (!S.ui.input.value.trim() && !S.playbook) {
+        S.ui.input.value = text; S.playbook = mine.playbook; onComposerInput(); renderComposerState();
+      }
+    }
+    toast(e.message, true);
+  }
 }
+function dropSent() { if (S.sent) { S.sent.root.remove(); S.sent = null; } }
 
 // Messages typed while Mordecai works, per conversation; sent one at a time as each run ends (not after Stop).
 function queueList(create) {
@@ -639,18 +675,31 @@ async function drainQueue() {
 }
 
 /* ---------------------------------------------------------------- feed */
+// The feed follows new output until you scroll up, by any amount; scrolling back to the end, "Jump to latest" or
+// sending a message follows it again. A move up while the feed also got shorter is the browser's doing, not yours.
+function noteScroll() {
+  const sc = S.ui.feedScroll;
+  if (!sc.clientHeight) return; // another page is open
+  const top = sc.scrollTop, height = sc.scrollHeight, left = height - top - sc.clientHeight;
+  if (top < S.feedTop - 1 && height >= S.feedHeight && left > 1) S.follow = false;
+  else if (left <= 1 || (top > S.feedTop + 1 && left < 40)) S.follow = true;
+  S.feedTop = top; S.feedHeight = height;
+}
 function mutate(fn) {
   if (S.replaying) { fn(); return; }
-  const sc = S.ui.feedScroll;
-  const near = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 160;
+  noteScroll();
   fn();
-  if (near) sc.scrollTop = sc.scrollHeight; else S.ui.jump.hidden = false;
+  if (S.follow) scrollBottom(); else S.ui.jump.hidden = false;
 }
-function onFeedScroll() { const sc = S.ui.feedScroll; if (sc.scrollHeight - sc.scrollTop - sc.clientHeight < 40) S.ui.jump.hidden = true; }
-function scrollBottom() { const sc = S.ui.feedScroll; sc.scrollTop = sc.scrollHeight; S.ui.jump.hidden = true; }
+function onFeedScroll() { noteScroll(); if (S.follow) S.ui.jump.hidden = true; }
+function scrollBottom() {
+  const sc = S.ui.feedScroll;
+  sc.scrollTop = sc.scrollHeight;
+  S.follow = true; S.feedTop = sc.scrollTop; S.feedHeight = sc.scrollHeight; S.ui.jump.hidden = true;
+}
 function resetFeed() {
   clear(S.ui.feed); S.turns = []; S.turn = null; S.hero = null; S.subs.clear(); S.approvalCards.clear(); S.insp.thread = null;
-  S.live.clear(); S.feedStart = 0;
+  S.live.clear(); S.feedStart = 0; S.sent = null; S.follow = true;
 }
 // Long conversations: only the newest FEED_KEEP turns stay in the page. Older ones are detached (kept in memory, still
 // updated) and come back, a batch at a time, when you scroll up to them or press "Show earlier".
@@ -696,7 +745,13 @@ function showHero() {
     el("div", { class: "pb-grid" }, pbs));
   S.ui.feed.append(S.hero);
 }
+function bubbleRow(data, meta, title) {
+  return el("div", { class: "bubble-row" },
+    el("div", { class: "bubble", text: data.text || `Run the ${humanPb(data.playbook)} playbook` }),
+    el("div", { class: "bubble-meta", title, text: meta }));
+}
 function newTurn(kind, data, ts) {
+  if (kind === "analyst") dropSent();
   if (S.hero) { S.hero.remove(); S.hero = null; }
   if (S.turn && S.turn.running) finishTurn(S.turn, ts, null, true);
   const t = { kind, started: ts, ended: null, running: true, steps: 0, tools: 0, subs: new Set(), toggled: false, open: true,
@@ -704,9 +759,7 @@ function newTurn(kind, data, ts) {
   t.root = el("section", { class: "turn" });
   if (kind === "analyst") {
     const who = S.st ? S.st.operator : "You";
-    t.root.append(el("div", { class: "bubble-row" },
-      el("div", { class: "bubble", text: data.text || `Run the ${humanPb(data.playbook)} playbook` }),
-      el("div", { class: "bubble-meta", title: new Date(ts * 1000).toISOString(), text: `${who}${data.playbook ? " · playbook " + humanPb(data.playbook) : ""} · ${fmtClock(ts)}` })));
+    t.root.append(bubbleRow(data, `${who}${data.playbook ? " · playbook " + humanPb(data.playbook) : ""} · ${fmtClock(ts)}`, new Date(ts * 1000).toISOString()));
   } else if (kind === "retro") {
     t.root.append(el("div", { class: "turn-label" }, icon("refresh", 14), "Retrospective"));
   } else if (kind === "resume") {
@@ -1104,6 +1157,7 @@ const H = {
   run_start(d) { S.running = true; S.runLabel = d.label; onRunChanged(); },
   run_end(d, ev) {
     if (!ev.replay) { S.running = false; onRunChanged(); if (!d.stopped && !d.interrupted) drainQueue(); }
+    if (!ev.replay && S.sent) newTurn("analyst", S.sent, ev.ts); // it failed before it recorded your message
     const t = S.turn;
     S.live.delete("lead"); if (t) dropLeadLive(t);
     if (t) {
@@ -1191,12 +1245,15 @@ function applyDelta(id, d, seq) {
   if (d.reset) { if (S.live.delete(id)) liveChanged(id); return; }
   const cur = S.live.get(id) || { text: "", seq: 0 };
   const off = d.offset || 0;
-  if (off > cur.text.length) { scheduleRefresh(); return; }
+  if (off > cur.text.length) { resync(); return; }
   const next = cur.text.slice(0, off) + (d.text || "");
   if (next.length <= cur.text.length) return; // already have this piece
   S.live.set(id, { text: next, seq });
   liveChanged(id);
 }
+// Not debounced: during a stream the next piece always comes before a debounce ends, so it would never run.
+let resyncTimer = 0;
+function resync() { if (!resyncTimer) resyncTimer = setTimeout(() => { resyncTimer = 0; refreshState().catch(() => {}); }, 150); }
 function seedLive(st) {
   const live = st.live || {};
   for (const [id, v] of Object.entries(live)) {
@@ -1215,16 +1272,58 @@ function liveChanged(id) {
   if (s.actEl && s.actEl.isConnected && s.status === "running" && !isWaiting(s)) s.actEl.textContent = s.activity || "Working";
   if (S.insp.thread === id) renderThreadLiveSoon();
 }
+// A streamed reply is drawn into its box piece by piece: blocks that are complete (md() ends every block at a blank
+// line outside a code fence) are drawn once and stay; only the unfinished end is drawn again. Text arrives in batches,
+// so what has not been shown yet is spread over the next frames instead of appearing in lumps.
+const REVEAL_MS = 90, REVEAL_MAX = 600, TAIL_MAX = 2000; // catch-up time; more waiting text (a reload), or a longer unfinished block (redrawn whole each time), shows at once
+const calmMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const liveViews = new WeakMap(); // box -> { root, tail, caret, text, done, shown, at }
+function stableEnd(text, from) {
+  let fence = false, cut = from, p = from;
+  for (let e; (e = text.indexOf("\n", p)) >= 0; p = e + 1) {
+    const ln = text.slice(p, e);
+    if (/^\s*```/.test(ln)) fence = !fence;
+    else if (!fence && !ln.trim()) cut = e + 1;
+  }
+  return cut;
+}
+function drawLive(box, full, redrawn) { // returns true while there is more to show; redrawn: a new box shows it all
+  let v = liveViews.get(box);
+  if (!v || !full.startsWith(v.text)) { // new reply, or the server restarted this one
+    v = { root: el("div", { class: "md" }), tail: [], text: "", done: 0, shown: redrawn ? full.length : 0, at: 0 };
+    liveViews.set(box, v); clear(box).append(v.root);
+  }
+  const now = performance.now(), left = full.length - v.shown;
+  if (calmMotion.matches || left > REVEAL_MAX || v.shown - v.done > TAIL_MAX) v.shown = full.length;
+  else v.shown += Math.ceil(left * Math.min(1, (v.at ? now - v.at : 16) / REVEAL_MS));
+  const c = full.charCodeAt(v.shown - 1);
+  if (c >= 0xD800 && c <= 0xDBFF && v.shown < full.length) v.shown++; // never half an emoji
+  const more = v.shown < full.length;
+  v.at = more ? now : 0;
+  const text = full.slice(0, v.shown);
+  if (text === v.text && v.root.firstChild) return more;
+  v.text = text;
+  const caret = v.root.querySelector(".caret"); if (caret) caret.remove();
+  for (const n of v.tail) n.remove();
+  const cut = stableEnd(text, v.done);
+  if (cut > v.done) { v.root.append(...md(text.slice(v.done, cut)).childNodes); v.done = cut; }
+  v.tail = [...md(text.slice(v.done)).childNodes];
+  v.root.append(...v.tail);
+  withCaret(v.root);
+  return more;
+}
 function rafOnce(fn) { let q = 0; return () => { if (!q) q = requestAnimationFrame(() => { q = 0; fn(); }); }; }
 const renderLeadLiveSoon = rafOnce(() => {
   const v = S.live.get("lead");
   if (!v || !v.text.trim()) { if (S.turn) dropLeadLive(S.turn); return; }
   const t = ensureTurn(Date.now() / 1000);
+  let more = false;
   mutate(() => {
     t.lead.hidden = false;
     if (!t.live) { t.live = el("div", { class: "answer live", "aria-hidden": "true" }); t.answer.before(t.live); }
-    clear(t.live).append(withCaret(md(v.text)));
+    more = drawLive(t.live, v.text);
   });
+  if (more) renderLeadLiveSoon();
 });
 function dropLeadLive(t) { if (t && t.live) { t.live.remove(); t.live = null; } }
 const renderThreadLiveSoon = rafOnce(() => {
@@ -1232,8 +1331,9 @@ const renderThreadLiveSoon = rafOnce(() => {
   if (!box || !box.isConnected || !id) return;
   const v = S.live.get(id);
   const has = !!(v && v.text.trim());
-  clear(box); box.hidden = !has;
-  if (has) box.append(withCaret(md(v.text)));
+  box.hidden = !has;
+  if (!has) { clear(box); liveViews.delete(box); return; }
+  if (drawLive(box, v.text, true)) renderThreadLiveSoon(); // the thread is redrawn with every event
 });
 
 function subStepBody(id) {
@@ -1248,6 +1348,12 @@ function replay(evs) {
   S.replaying = true;
   try { for (const ev of evs) onEvent(ev); }
   finally { S.replaying = false; }
+  // Replaying earlier replies cleared the live text: put back what is still being streamed (not a reply that ended
+  // between the two requests, state and events).
+  if (S.st) {
+    const ended = (id, seq) => evs.some((e) => e.seq > seq && ((e.kind === "text" && (e.data.agent_id || "lead") === id) || (e.kind === "run_end")));
+    seedLive({ ...S.st, live: Object.fromEntries(Object.entries(S.st.live || {}).filter(([id, v]) => !ended(id, v.seq))) });
+  }
   for (const t of S.turns) {
     if (t.running && (!S.running || t !== S.turn)) { t.interrupted = !t.ended; finishTurn(t, t.ended || null, null, true); }
   }
