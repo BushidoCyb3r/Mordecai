@@ -6,6 +6,8 @@ page show the build that is running.
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-21
+
 ### Changed
 - Dashboard: a streamed reply flows in evenly and only its unfinished end is redrawn, so long replies stay smooth.
 - Dashboard: your message appears as soon as you send it. If the server refuses it, its text returns to the message box.
