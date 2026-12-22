@@ -100,23 +100,29 @@ report or plan as a Word document.
 
 ## Dashboard (web GUI)
 
-`scripts/start.sh` (or `mordecai dashboard --case <id>` in the foreground) serves the operator console: a chat-first window in the spirit of Hermes
-Agent, built around security operations work and branded red on black with the Mordecai flask mark. It is a self-contained
-single-page app (no CDNs, system fonts), so it works air-gapped, and nothing reloads the page.
+`scripts/start.sh` (or `mordecai dashboard --case <id>` in the foreground) serves the operator console.
+The dashboard opens on the conversation, with a collapsible sidebar and a case panel for reviewing evidence.
+It is a self-contained single-page app (no CDNs, system fonts), so it works air-gapped.
 
 - **Sign-in.** `scripts/start.sh` prints a sign-in link containing this start's access token; you also enter the
   dashboard account's username and password. The sign-in page shows your notice
   and consent text (`dashboard.consent_text`), which must be acknowledged, and the acknowledgement is
   audited. The token is posted once and stripped from the address bar; a GET never signs anyone in.
   Repeated failures from one address are throttled.
-- **Sidebar.** The case's conversations (switch in place, rename, delete with a typed confirmation), and
+- **New conversation.** Type a request or pick **Triage alerts**, **Hunt threats**, **Analyze evidence** or
+  **Draft a report**. A shortcut selects a playbook and leaves the message box ready for your instructions.
+  Use **Playbook** for the full list. Nothing starts until you send.
+- **Sidebar.** The case's conversations grouped by day (switch in place, rename, delete with a typed confirmation), and
   pages for Operations, Learning, Skills, Memory, Audit log, Action policy, Connectors and Settings, with badges for
   anything waiting on you.
 - **Transcript.** Grouped by turn. Mordecai's work folds into a "Worked for 2 m 14 s" section of one-line
   steps (each expandable to its arguments and result); its answer is rendered markdown. Subagent reports
   appear as cards that open the subagent's own thread. Long conversations stay fast: the newest 40 turns are in
   the page, and earlier ones come back as you scroll up (or press **Show earlier turns**). Turns off screen are
-  not laid out until you reach them.
+  not laid out until you reach them. Use **Copy reply** to copy the original Markdown.
+- **Time charts.** A finished reply can show a bar chart for a two-column table with a Time or Time (UTC) header,
+  4 to 96 equally spaced HH:MM readings in one day and nonnegative whole numbers. **Show data** opens the
+  source table. Other tables stay as written.
 - **Streaming.** Replies appear word by word as the model writes them: Mordecai's in the transcript, each
   subagent's in its row of the subagents panel and in its open thread. When a reply is complete it is
   replaced by the rendered text in the same place. A browser that reloads or reconnects mid-reply picks up
@@ -136,7 +142,8 @@ single-page app (no CDNs, system fonts), so it works air-gapped, and nothing rel
   continues from where it stopped, a subagent that had finished hands back its report instead of running again,
   and tool calls that had no result are decided by the policy again. **End it** closes the operation instead, and so
   does sending a new task. Stop is different: it ends an operation for good.
-- **Case panel.** Findings with verdicts, IOCs, timeline, evidence and the report, beside the transcript. In the
+- **Case panel.** Findings with verdicts, IOCs, timeline, evidence and the report, beside the transcript.
+  On smaller screens, the sidebar and case panel open over the conversation. Press Esc to close them. In the
   report, every citation (`[FIN-0001]`, `[EV-12]`, `[FILE:hunt_plan_x.md]`) opens the case data it points at,
   with a link to the item in the case panel. **Word (.docx)** exports the report; every markdown plan and report
   in Plans & reports has the same button.

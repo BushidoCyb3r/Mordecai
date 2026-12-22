@@ -6,12 +6,19 @@ page show the build that is running.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-22
+
 ### Added
+- **Dashboard**. Start a conversation from the centered message box or pick Triage alerts, Hunt threats,
+  Analyze evidence or Draft a report. The Playbook menu still lists every available playbook.
+- **Replies**. Copy a finished reply or expand **Show data** under a time chart to see its original table.
 - **Compact context**: click the context meter in the dashboard's status bar (also in the conversation menu and Ctrl K),
   or type `/compact` in the terminal, to shorten Mordecai's context now, with an optional note on what to keep. During a
   run it waits for the current step to end. The feed shows the notes that replaced the older messages.
 
 ### Changed
+- Conversations are grouped by day in a collapsible sidebar. On smaller screens, navigation and the case panel
+  open as drawers. The case panel starts closed unless you previously chose to keep it open on desktop.
 - Compacting a context keeps the requests word for word, also after several compactions and a resume, and reads the
   findings, indicators and subagent tasks from the case again instead of trusting the model's memory of them.
 - The model that writes the notes now sees the queries, not only the tool names, and the start and end of long results.
