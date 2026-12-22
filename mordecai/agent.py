@@ -809,7 +809,7 @@ class Harness:
         self.lead = self._new_lead()
         self.subagents, self._sub_states, self._short = {}, {}, {}
 
-    def delete_conversation(self, conv_id: str) -> bool:
+    def delete_conversation(self, conv_id: str, by: str = "") -> bool:
         c = self.history.get(conv_id)
         if not c or c["case_id"] != self.case.id:
             return False
@@ -818,7 +818,7 @@ class Harness:
             self.gate_reason = ""
             self.lead = self._new_lead()
             self.subagents, self._sub_states, self._short = {}, {}, {}
-        _purge(self.history, self.case.dir, c, self.audit)
+        _purge(self.history, self.case.dir, c, self.audit, by or self.cfg.operator)
         return True
 
     # ---- setup ----------------------------------------------------------------------------
@@ -1602,7 +1602,8 @@ class Harness:
             if new is not None and new is not prof:
                 ag.backend = self.backend(prof.name)
 
-    async def investigate(self, text: str, display: str | None = None, playbook: str = "") -> str:
+    async def investigate(self, text: str, display: str | None = None, playbook: str = "", by: str = "") -> str:
+        """by: the signed-in dashboard user who sent it."""
         assert self.lead
         self.refresh_models()
         conv = self._conv()
@@ -1612,7 +1613,7 @@ class Harness:
             title = src.splitlines()[0][:120] if src else "operation"
             self.history.rename(conv["id"], title)
             conv["title"] = title
-        self.emit("analyst_message", {"text": shown, "playbook": playbook})
+        self.emit("analyst_message", {"text": shown, "playbook": playbook, **({"by": by} if by else {})})
         if playbook in self.policy.gate_all_playbooks:  # before the orchestrator takes any step
             self.gate_conversation(f"{playbook.replace('_', ' ')} playbook")
         if not self.case.data.get("investigation"):
@@ -1862,7 +1863,7 @@ class Harness:
                 await self.operation("retro", self.retro, "retrospective (automatic)")
         return out
 
-    def set_verdict(self, finding_id: str, verdict: str, note: str = "") -> bool:
+    def set_verdict(self, finding_id: str, verdict: str, note: str = "", by: str = "") -> bool:
         """Analyst adjudication of a finding. Benign/false-positive and true-positive verdicts become approved memory
         at once, for every case: what the analyst decided and wrote, the finding's title, and its identifiers. The
         agent's description stays in the case file (see _facts)."""
@@ -1870,7 +1871,7 @@ class Harness:
             raise ValueError("verdict must be tp, fp, benign or inconclusive")
         if not self.case.set_verdict(finding_id, verdict, note):
             return False
-        self.audit.record("finding_verdict", finding=finding_id, verdict=verdict, note=note)
+        self.audit.record("finding_verdict", finding=finding_id, verdict=verdict, note=note, by=by or self.cfg.operator)
         f = next(x for x in self.case.data["findings"] if x["id"] == finding_id)
         if verdict in ("fp", "benign", "tp"):
             techs, assets = _facts(f.get("attack_techniques") or []), _facts(f.get("affected_assets") or [])
@@ -1890,20 +1891,21 @@ class Harness:
     def remember(self, kind: str, title: str, content: str) -> int:
         return self.memory.add(kind, title.strip(), content.strip(), source="analyst")
 
-    def rate(self, rating: int, note: str = "") -> None:
+    def rate(self, rating: int, note: str = "", by: str = "") -> None:
+        by = by or self.cfg.operator
         self.case.data.setdefault("ratings", []).append({"run": self.session, "rating": rating, "note": note,
-                                                         "by": self.cfg.operator,
+                                                         "by": by,
                                                          "conversation": self.conversation["id"] if self.conversation else ""})
         self.case._save()
         settled = self.skills.settle_conversation(self.conversation["id"], rating) if self.conversation else 0
-        self.audit.record("session_rating", session=self.session, rating=rating, note=note, skill_uses_settled=settled)
+        self.audit.record("session_rating", session=self.session, rating=rating, note=note, skill_uses_settled=settled, by=by)
         if len(note.split()) >= 5:  # a comment on how it went (not just "good") is guidance for the next operation
             investigation = str(self.case.data.get("investigation") or "")[:200]
             self.memory.add("feedback", f"Analyst rated an operation {rating}/5: {note.strip().splitlines()[0][:80]}",
                             f"Rating {rating}/5 for the operation \"{investigation}\". The analyst said: {note.strip()}",
                             source="analyst")
 
-    def switch_model(self, name: str) -> None:
+    def switch_model(self, name: str, by: str = "") -> None:
         self.cfg.reload_models()
         if why := self.cfg.model(name).problem():  # unknown names raise here too
             raise ValueError(f"model profile '{name}' is not usable yet: {why}")
@@ -1912,7 +1914,7 @@ class Harness:
         self.lead.backend = self.backend(name)
         for m in self.lead.messages:
             m.pop("_anthropic", None)  # provider-private blocks don't transfer across models
-        self.audit.record("model_switch", model=name)
+        self.audit.record("model_switch", model=name, by=by or self.cfg.operator)
 
     async def close(self) -> None:
         if self.lead:
@@ -1935,10 +1937,10 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
-def _purge(store: ChatStore, case_dir: Path, conv: dict[str, Any], audit: AuditLog) -> None:
+def _purge(store: ChatStore, case_dir: Path, conv: dict[str, Any], audit: AuditLog, by: str) -> None:
     store.delete(conv["id"])
     shutil.rmtree(case_dir / "transcripts" / conv["id"], ignore_errors=True)
-    audit.record("conversation_deleted", conversation=conv["id"], title=conv["title"], events=conv["events"])
+    audit.record("conversation_deleted", conversation=conv["id"], title=conv["title"], events=conv["events"], by=by)
 
 
 def delete_conversation(cfg: HarnessConfig, conv_id: str, operator: str) -> dict[str, Any] | None:
@@ -1948,5 +1950,5 @@ def delete_conversation(cfg: HarnessConfig, conv_id: str, operator: str) -> dict
     if not c:
         return None
     case_dir = cfg.cases_dir / c["case_id"]
-    _purge(store, case_dir, c, AuditLog(case_dir / "audit.jsonl", operator, key=install_key(cfg.root)))
+    _purge(store, case_dir, c, AuditLog(case_dir / "audit.jsonl", operator, key=install_key(cfg.root)), operator)
     return c

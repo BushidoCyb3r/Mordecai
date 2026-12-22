@@ -6,6 +6,12 @@ page show the build that is running.
 
 ## [Unreleased]
 
+### Fixed
+- Dashboard: the sidebar, your messages, Settings and the approval window show the name you signed in with, not the
+  configured operator. The Audit log page's **By** column shows who did each thing, where that was recorded.
+- Audit log: approvals and denials, finding verdicts, ratings, model switches, opened files and conversation deletions
+  made in the dashboard now record the signed-in user (`by`); before, they named only the configured operator.
+
 ## [0.4.3] - 2026-12-21
 
 ### Changed
