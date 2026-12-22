@@ -563,7 +563,7 @@ function renderStatus() {
   const t = S.telemetry;
   if (t && t.context_pct !== undefined && t.context_pct !== null) {
     const bar = el("span", { class: "meter" + (t.context_pct >= 75 ? " hot" : "") }, el("span", { css: { width: Math.min(100, t.context_pct) + "%" } }));
-    s.append(el("span", { title: "Share of Mordecai's context window in use" }, `Context ${t.context_pct}%`, bar));
+    s.append(el("button", { type: "button", class: "ctx", title: "Share of Mordecai's context window in use. Click to compact it.", "aria-label": `Context ${t.context_pct}% full. Compact it`, onclick: compactDialog }, `Context ${t.context_pct}%`, bar));
   }
   if (t && t.tok_s) s.append(el("span", { title: t.ttft ? `Last reply: first token after ${t.ttft} s` : "Output speed of the last reply", text: `${t.tok_s} tok/s` }));
   const up = Object.values(st.connectors || {}).filter((v) => String(v).startsWith("connected")).length;
@@ -762,6 +762,8 @@ function newTurn(kind, data, ts) {
     t.root.append(bubbleRow(data, `${who}${data.playbook ? " · playbook " + humanPb(data.playbook) : ""} · ${fmtClock(ts)}`, new Date(ts * 1000).toISOString()));
   } else if (kind === "retro") {
     t.root.append(el("div", { class: "turn-label" }, icon("refresh", 14), "Retrospective"));
+  } else if (kind === "compact") {
+    t.root.append(el("div", { class: "turn-label" }, icon("refresh", 14), `Compact context${data.by ? " · " + data.by : ""}${data.note ? ` · keep: ${firstLine(data.note, 160)}` : ""}`));
   } else if (kind === "resume") {
     t.root.append(el("div", { class: "turn-label" }, icon("refresh", 14), `Resumed the interrupted operation${data && data.label && data.label !== "investigation" ? " · " + humanPb(data.label) : ""}`));
   }
@@ -1051,6 +1053,7 @@ const H = {
     if (!S.replaying && S.st && !S.st.conversation) scheduleRefresh(); // this message just created the conversation
   },
   retro_start(d, ev) { newTurn("retro", null, ev.ts); },
+  compact_start(d, ev) { newTurn("compact", d, ev.ts); },
   operation_resumed(d, ev) { newTurn("resume", d, ev.ts); },
   subagent_resumed(d, ev) {
     const s = sub(d.id, { expert: d.expert, title: d.title, task: d.task || "", status: "queued", started: ev.ts, ended: 0, activity: "Carrying on from where it stopped" });
@@ -1189,8 +1192,12 @@ const H = {
     if (!S.replaying) refreshPlans();
   },
   compact(d, ev) {
-    if (!isLead(d)) { subLog(d.agent_id || d.agent, "text", { text: `Compacted ${d.dropped} old messages` }, ev.ts); return; }
-    addStep(ensureTurn(ev.ts), { icon: "refresh", what: "Compacted Mordecai's context", detail: `${plural(d.dropped, "older message")} summarized` });
+    const what = d.failed ? `Could not compact ${isLead(d) ? "Mordecai's" : "its"} context; no message was lost` : `Compacted ${isLead(d) ? "Mordecai's" : "its"} context`;
+    const detail = d.failed || `${plural(d.dropped, "older message")} summarized${d.context_pct !== undefined ? ` · ${d.before_pct}% → ${d.context_pct}% full` : ""}${d.by ? ` · asked by ${d.by}` : ""}`;
+    if (!isLead(d)) { subLog(d.agent_id || d.agent, "text", { text: `${what}: ${detail}${d.summary ? "\n\n" + d.summary : ""}` }, ev.ts); return; }
+    const st = addStep(ensureTurn(ev.ts), { icon: d.failed ? "alert" : "refresh", what, detail, body: d.summary ? () => md(d.summary) : null });
+    if (d.failed) setEnd(st, el("span", { class: "chip warn", text: "Not compacted" }));
+    else if (d.context_pct !== undefined && !S.replaying) { S.telemetry = { ...S.telemetry, context_pct: d.context_pct }; renderStatus(); }
   },
   telemetry(d) {
     if (S.live.has(d.agent_id)) { S.live.delete(d.agent_id); liveChanged(d.agent_id); } // the call ended without text
@@ -1488,12 +1495,25 @@ function convMenuItems() {
   return [
     { icon: "edit", label: "Rename", disabled: !row, run: () => renameDialog(row) },
     { icon: "refresh", label: "Retrospective", disabled: S.running || !c, run: runRetro },
+    { icon: "db", label: "Compact context", disabled: !c, run: compactDialog },
     { icon: "star", label: "Rate this session", disabled: !c, run: rateDialog },
     "-",
     { icon: "trash", label: "Delete conversation", danger: true, disabled: !row || S.running, run: () => deleteDialog(row) },
   ];
 }
 async function runRetro() { try { await api("/api/retro", {}); } catch (e) { toast(e.message, true); } }
+function compactDialog() {
+  const note = el("input", { type: "text", maxlength: 1000, placeholder: "For example: the lateral movement details (optional)", "aria-label": "What to keep in particular" });
+  const run = async () => {
+    try { const r = await api("/api/compact", { note: note.value.trim() }); dlg.close(); if (r.queued) toast("Mordecai compacts its context before its next step"); }
+    catch (e) { toast(e.message, true); }
+  };
+  note.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); run(); } });
+  const dlg = openDialog({ title: "Compact Mordecai's context", iconName: "db",
+    body: [el("p", { class: "muted small", css: { margin: "0" }, text: "Older messages are replaced by notes the model writes from them. Your requests stay word for word, and findings and indicators are read from the case again. This feed, the case and the audit log do not change." }), note],
+    foot: [el("span", { class: "note" }), el("button", { type: "button", class: "btn", onclick: () => dlg.close() }, "Cancel"),
+      el("button", { type: "button", class: "btn btn-primary", onclick: run }, "Compact now")] });
+}
 function rateDialog() {
   let rating = 0;
   const seg = el("div", { class: "seg", role: "group", "aria-label": "Rating" });
@@ -2624,6 +2644,7 @@ function paletteItems() {
   add("Actions", "plus", "New conversation", newConversation, "Ctrl Shift O");
   add("Actions", "panel", "Toggle case panel", () => { go("ops"); toggleInsp(); }, "Ctrl .");
   add("Actions", "refresh", "Retrospective", runRetro, "", "retro reflect skills");
+  add("Actions", "db", "Compact context", compactDialog, "", "context tokens summary shorten");
   add("Actions", "star", "Rate this session", rateDialog, "", "rating feedback");
   add("Actions", "keyboard", "Keyboard shortcuts", showShortcuts, "Ctrl /");
   add("Actions", "logout", "Sign out", signOut);

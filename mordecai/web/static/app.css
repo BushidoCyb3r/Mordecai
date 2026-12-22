@@ -287,7 +287,9 @@ button.step:hover { background: var(--hover); }
 .queue-row { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 2px 4px 2px 10px; border-radius: 8px; background: var(--red-bg); color: var(--red-hi); font-size: 12px; }
 .queue-row .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .statusbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; font-size: 12px; color: var(--text-3); padding: 0 4px; }
-.statusbar > span { display: inline-flex; align-items: center; gap: 6px; }
+.statusbar > span, .statusbar .ctx { display: inline-flex; align-items: center; gap: 6px; }
+.statusbar .ctx { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.statusbar .ctx:hover { color: var(--text); text-decoration: underline; }
 .meter { display: inline-block; width: 52px; height: 4px; border-radius: 2px; background: var(--elev); overflow: hidden; }
 .meter > span { display: block; height: 100%; background: var(--text-3); transition: width .3s; }
 .meter.hot > span { background: var(--red); }

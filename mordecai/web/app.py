@@ -125,6 +125,8 @@ class Dashboard:
     def emit(self, kind: str, data: dict[str, Any]) -> None:
         if kind == "telemetry" and data.get("agent_id") == "lead":
             self.telemetry = data
+        elif kind == "compact" and data.get("agent_id") == "lead" and "context_pct" in data:
+            self.telemetry = {**self.telemetry, "agent_id": "lead", "context_pct": data["context_pct"]}
         self.seq += 1
         ev = {"seq": self.seq, "ts": time.time(), "kind": kind, "data": data}
         if kind == "delta":
@@ -1102,6 +1104,18 @@ def create_app(dash: Dashboard) -> Starlette:
             return JSONResponse({"error": "an operation is already running"}, 409)
         return JSONResponse({"ok": True})
 
+    async def compact(request: Request) -> Response:
+        d = await body(request)
+        note, user, h = str(d.get("note", "")), user_of(request), dash.harness
+        h.check_compact()
+        if dash.running():
+            if dash.run_label == "compaction":
+                raise ValueError("Mordecai's context is being compacted already")
+            h.compact_next(note, user)
+            return JSONResponse({"ok": True, "queued": True})
+        dash.start_run("compaction", lambda: h.compact(note, user), kind="compact")
+        return JSONResponse({"ok": True, "queued": False})
+
     async def rate(request: Request) -> Response:
         d = await body(request)
         r = int(d["rating"])
@@ -1308,6 +1322,7 @@ def create_app(dash: Dashboard) -> Starlette:
         Route("/api/source/{sid}", guard(source)),
         Route("/api/message", guard(message, True), methods=["POST"]),
         Route("/api/stop", guard(stop, True), methods=["POST"]),
+        Route("/api/compact", guard(compact, True), methods=["POST"]),
         Route("/api/operation/resume", guard(operation_resume, True), methods=["POST"]),
         Route("/api/operation/end", guard(operation_end, True), methods=["POST"]),
         Route("/api/approvals/{aid}", guard(approval, True), methods=["POST"]),
