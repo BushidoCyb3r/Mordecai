@@ -6,6 +6,8 @@ page show the build that is running.
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-21
+
 ### Fixed
 - Dashboard: an approval request could disappear from the page while it was still waiting (its card said "No longer
   pending"), when it arrived during a status refresh. Reloading the page brought it back.
