@@ -43,6 +43,7 @@ HELP = """
   /case                        show case summary
   /verdict <FIN-id> <tp|fp|benign|inconclusive> [note]   adjudicate a finding (feeds learning)
   /remember <kind> <title> :: <content>                  add analyst knowledge (approved immediately)
+  /compact [what to keep]      shorten Mordecai's context now: older messages become notes (your requests stay as they are)
   /retro                       retrospective -> lessons into memory
   /resume  |  /end             carry on with an operation a crash or Ctrl+C cut off, from where each agent stopped
                                (tool calls with no result are decided again) | end it instead
@@ -78,6 +79,8 @@ def _event_line(kind: str, d: dict[str, Any]) -> str | None:
         what = "gave up: kept repeating" if d["gave_up"] else "cut off a repeating reply, asking again"
         return f"{C['y']}  [{who}] loop guard: {what} ({d['unit'][:60]!r}{', in reasoning' if d['where'] == 'reasoning' else ''}){C['x']}"
     elif kind == "compact":
+        if d.get("failed"):
+            return f"{C['y']}  [{who}] could not compact its context, nothing was lost: {d['failed']}{C['x']}"
         return f"{C['dim']}  [{who}] compacted {d['dropped']} old messages{C['x']}"
     elif kind == "gate_on":
         return f"{C['m']}  APPROVAL MODE: {d['reason']}{C['x']}"
@@ -347,6 +350,9 @@ async def chat(h) -> None:
                 kind, _, title = head.strip().partition(" ")
                 mid = h.remember(kind, title, content)
                 print(f"saved M{mid}")
+            elif line == "/compact" or line.startswith("/compact "):
+                h.check_compact()
+                print(await h.operation("compact", lambda: h.compact(line[len("/compact"):]), "compaction"))
             elif line == "/retro":
                 say(await h.operation("retro", h.retro, "retrospective"))
             elif line == "/resume":

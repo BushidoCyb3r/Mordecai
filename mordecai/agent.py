@@ -30,6 +30,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, Callable
 
+import httpx
 import yaml
 
 from .audit import AuditLog, install_key
@@ -43,7 +44,7 @@ from .memory import Memory
 from .policy import PolicyGate, cli_approver, deny_all_approver
 from .redact import Redactor
 from .skills import BUILTIN_DIR, LEAD, SkillStore, skill_tools
-from . import attack, casefiles, emulation, handoff, huntplans, reports, service, toolspecs, vault
+from . import attack, casefiles, compaction, emulation, handoff, huntplans, reports, service, toolspecs, vault
 from .tools import vulnscan
 from .tools.forensics import Forensics
 from .tools.registry import CURRENT_CALL, Tool, ToolExecutor, ToolRegistry, schema, wrap_output
@@ -54,7 +55,7 @@ EventFn = Callable[[str, dict[str, Any]], None]
 PERSIST_KINDS = {"analyst_message", "text", "subagent_spawn", "subagent_message", "subagent_report", "subagent_steer",
                  "decision", "result", "approval_request", "approval_resolved", "run_end", "compact", "skill_used",
                  "skill_proposed", "retro_start", "loop_guard", "plan_saved", "gate_on", "operation_resumed",
-                 "subagent_resumed"}
+                 "subagent_resumed", "compact_start"}
 RESUMABLE_KINDS = {"investigation", "resume"}  # a retrospective cut off by a restart is ended, not resumed
 REPORT_STATUSES = ["completed", "blocked", "needs_input", "failed"]
 # The orchestrator orchestrates, so it only holds overview tools; detailed connector, forensic and intel tools belong to
@@ -342,6 +343,9 @@ class Agent:
         # results of the current step's tool calls that have finished (call id -> [content, is_error]); saved with
         # each checkpoint, so a resumed operation never runs a finished call twice
         self.partial: dict[str, list[Any]] = {}
+        self.facts: Callable[[int], str] | None = None  # the case's records in at most n characters (set by the harness)
+        self.compact_request: tuple[str, str] | None = None  # "Compact now" during a turn: (what to keep, who asked)
+        self._compact_again = 0  # after a compaction, also a failed one: the context size (tokens) at which to compact again
 
     def add_local(self, tools: list[Tool]) -> None:
         for t in tools:
@@ -351,15 +355,17 @@ class Agent:
     # ---- turns: start, resume, run ----------------------------------------------------------
     # The context is checkpointed after every change (the new message, each reply, each finished tool call), so an
     # operation cut off by a restart or a crash can carry on from where it stopped (resume).
-    def add_user(self, text: str) -> None:
-        """Start a turn: close any tool calls an interrupted earlier turn left open, add the message, checkpoint."""
+    def add_user(self, text: str, task: str = "") -> None:
+        """Start a turn: close any tool calls an interrupted earlier turn left open, add the message, checkpoint.
+        task: the request itself when `text` holds more (memories, case state); compaction keeps it word for word."""
         self._close_open_calls("NOT EXECUTED - the operation was interrupted before this ran")
-        self.messages.append({"role": "user", "content": text})
-        self.terminal = None
+        self.messages.append({"role": "user", "content": text, "_task": task or True})
+        self.terminal = None  # compact_request stays: it may have been made while subagents reflected, before this turn
+        self._compact_again = 0
         self.checkpoint()
 
-    async def turn(self, user_text: str) -> str:
-        self.add_user(user_text)
+    async def turn(self, user_text: str, task: str = "") -> str:
+        self.add_user(user_text, task)
         return await self.resume()
 
     def open_calls(self) -> list[ToolCall]:
@@ -438,10 +444,13 @@ class Agent:
             if self.inbox:
                 notes, self.inbox = self.inbox, []
                 self.messages.append({"role": "user", "content": "[Guidance from the analyst - adjust your work accordingly]\n"
-                                      + "\n".join(f"- {n}" for n in notes)})
+                                      + "\n".join(f"- {n}" for n in notes), "_task": True})
             if self.before_step:
                 self.before_step(self)
-            await self._maybe_compact()
+            if self.compact_request:
+                await self._compact_requested()
+            else:
+                await self._maybe_compact()
             try:
                 resp = await self._step(self.tools)
             except RepetitionLoop as e:
@@ -471,6 +480,11 @@ class Agent:
             except RepetitionLoop as e:
                 self._loop_guard(e, MAX_LOOP_RETRIES + 1)
                 final = self.LOOP_GIVE_UP
+        if self.compact_request:  # asked for during the last reply
+            try:
+                await self._compact_requested()
+            except BudgetExceeded:
+                pass  # the answer is there: the run ends as done
         self.save()
         return final or "(no final answer)"
 
@@ -526,7 +540,7 @@ class Agent:
             "agent_id": self.agent_id, "seconds": round(t1 - t0, 2),
             "ttft": round(first - t0, 2) if first else None,
             "tok_s": round(out_tokens / gen, 1) if out_tokens and gen > 0.05 else None,
-            "context_pct": round(100 * estimate_tokens(self.messages) / max(1, self.backend.context_tokens)),
+            "context_pct": self.context_pct(),
             "input": self.usage["input"], "output": self.usage["output"]})
         return resp
 
@@ -553,42 +567,116 @@ class Agent:
         self._close_open_calls(f"NOT EXECUTED - {reason}")
         self.save()
 
+    # ---- compaction: older messages become notes (compaction.py) -------------------------------------
+    def _fixed_tokens(self) -> int:
+        """What every model call carries whatever the history: the system prompt and the tool definitions."""
+        tools = sum(len(json.dumps([t.name, t.description, t.parameters], default=str)) for t in self.tools)
+        return (message_chars(self.messages[0]) + tools) // 4
+
+    def _context_tokens(self) -> int:
+        return self._fixed_tokens() + estimate_tokens(self.messages[1:])
+
+    def context_pct(self) -> int:
+        return round(100 * self._context_tokens() / max(1, self.backend.context_tokens))
+
     async def _maybe_compact(self) -> None:
-        budget = self.backend.context_tokens
-        if estimate_tokens(self.messages) < 0.75 * budget:
-            return
-        # keep the longest tail that fits in ~40% of the budget, starting at a user/assistant boundary: each message is
-        # measured once, adding up from the end (measuring every tail again is quadratic and stalls the dashboard)
+        size = self._context_tokens()
+        if size >= 0.75 * self.backend.context_tokens and size >= self._compact_again:
+            await self.compact(auto=True)
+
+    async def _compact_requested(self) -> str:
+        note, by = self.compact_request or ("", "")
+        self.compact_request = None
+        return await self.compact(note, by)
+
+    async def compact(self, note: str = "", by: str = "", auto: bool = False) -> str:
+        """Replace the older messages with notes the model writes from them. The requests, the case's records and the
+        newest messages do not depend on those notes. A summary that fails twice changes nothing. note: what the
+        analyst asked to keep. Only between model calls. Returns what happened, in a sentence."""
+        budget, fixed, before = self.backend.context_tokens, self._fixed_tokens(), self.context_pct()
         sizes = [message_chars(m) for m in self.messages]
+        # keep the longest tail that fits, starting at a user/assistant boundary: each message is measured once, adding
+        # up from the end (measuring every tail again is quadratic and stalls the dashboard)
+        room = min(0.4 * budget, 0.65 * (0.6 * budget - fixed)) * 4
+        if not auto:
+            room = min(room, 0.25 * sum(sizes[1:]))
         cut, tail = None, 0
         for i in range(len(self.messages) - 1, 1, -1):
             tail += sizes[i]
-            if tail // 4 > 0.4 * budget:
+            if tail > room:
                 break
             if self.messages[i]["role"] in ("user", "assistant"):
                 cut = i
-        if cut is None:
-            cut = max(2, len(self.messages) - 4)
-            while cut < len(self.messages) - 1 and self.messages[cut]["role"] == "tool":
-                cut += 1
-        old = self.messages[1:cut]
-        rendered = "\n".join(f"{m['role']}: {str(m.get('content') or '')[:1500]}"
-                             + (f" [tool_calls: {[t['function']['name'] for t in m.get('tool_calls', [])]}]" if m.get("tool_calls") else "")
-                             for m in old)
-        req = [{"role": "system", "content": "You compress security analysis agent working memory. Preserve: the original task verbatim, "
-                                             "hypotheses, every IOC/host/user/timestamp found, queries that worked or failed, "
-                                             "actions taken and their policy outcome, open leads. Be dense; no prose filler."},
-               {"role": "user", "content": rendered[-400000:]}]
-        if b := self.budget_of():
-            b.check()  # a run over its budget stops here, before one more (large) model call
-        resp = await self.backend.chat(req, [])
-        self._count(resp.usage)  # a model call like any other: it is billed, so it counts
-        summary = resp.text
-        tail = self.messages[cut:]
-        for m in tail:  # replayed provider-private blocks (e.g. thinking) are bound to the old prefix
+        if cut is None:  # the last step alone is larger: it stays, its calls together with their results
+            cut = next((i for i in range(len(self.messages) - 1, 1, -1) if self.messages[i]["role"] != "tool"), 0)
+            self._trim_results(cut, int(max(0.6 * budget - fixed, 0.15 * budget) * 4))
+        kept = compaction.requests(self.messages, cut, int(0.15 * budget * 4))
+        old = [i for i in range(1, cut) if i not in kept and "_summary" not in self.messages[i]]
+        source = sum(sizes[i] for i in old)
+        if source < (0.05 * budget * 4 if auto else 2000):  # a summary would free next to nothing
+            if not auto:
+                self.on_event("compact", {"agent": self.name, "agent_id": self.agent_id, "dropped": 0,
+                                          "failed": "the messages before the newest step are too few to be worth it"})
+            return "There is nothing to compact yet."
+
+        words = min(compaction.MAX_WORDS, int(0.06 * budget))
+        ask = compaction.SYSTEM.format(words=words)
+        if note:
+            ask += f"\n\nThe analyst asks you to keep this in particular: {note}"
+        limit = int(0.55 * budget * 4)
+        why = summary = ""
+        for size in (limit, limit // 2):  # once more, with less to read: the first may have been too long for the server
+            if b := self.budget_of():
+                b.check()  # a run over its budget stops here, before one more (large) model call
+            text = compaction.transcript(self.messages, cut, kept, size)
+            try:
+                resp = await self.backend.chat([{"role": "system", "content": ask},
+                                                {"role": "user", "content": wrap_output("transcript", "", text)
+                                                 + "\nWrite the notes now."}], [])
+            except Exception as e:  # the history is still whole: report it and carry on
+                why = f"{type(e).__name__}: {e}"[:300]
+                if isinstance(e, httpx.TransportError) or isinstance(e.__cause__, httpx.TransportError):
+                    break  # the backend has already tried to connect several times
+                continue
+            self._count(resp.usage)  # a model call like any other: it is billed, so it counts
+            summary = resp.text or ""
+            why = compaction.problem_with(summary, resp.stop_reason, source)
+            if not why and LoopDetector().check(summary) is not None:
+                why = "the model kept repeating itself"
+            if not why:
+                break
+        if why:
+            self._compact_again = self._context_tokens() + budget // 20
+            self.on_event("compact", {"agent": self.name, "agent_id": self.agent_id, "dropped": 0, "failed": why})
+            return f"Nothing was compacted, and no message was lost: {why}."
+        summary = compaction.clip(summary.strip(), words * 12)
+        facts = self.facts(min(16000, int(0.08 * budget * 4))) if self.facts else ""
+        rest = self.messages[cut:]
+        for m in rest:  # replayed provider-private blocks (e.g. thinking) are bound to the old prefix
             m.pop("_anthropic", None)
-        self.messages = [self.messages[0], {"role": "user", "content": f"[Compacted history of this operation]\n{summary}"}] + tail
-        self.on_event("compact", {"agent": self.name, "agent_id": self.agent_id, "dropped": len(old)})
+        dropped = cut - 1 - len(kept)
+        self.messages = [self.messages[0], *({"role": "user", "content": t, "_task": True} for t in kept.values()),
+                         compaction.notes(summary, facts, dropped, bool(kept)), *rest]
+        # let it grow by an eighth first (tool definitions can fill most of a small context, and each compaction is a
+        # model call), but not past 90% unless it starts there
+        size = self._context_tokens()
+        self._compact_again = min(size + budget // 8, max(int(0.9 * budget), size + budget // 20))
+        self.checkpoint()
+        after = self.context_pct()
+        self.on_event("compact", {"agent": self.name, "agent_id": self.agent_id, "dropped": dropped, "summary": summary,
+                                  "before_pct": before, "context_pct": after, **({"by": by} if by else {})})
+        return f"Compacted {dropped} older messages: Mordecai's context went from {before}% to {after}% full."
+
+    def _trim_results(self, start: int, limit: int) -> None:
+        """Shorten the largest results from `start` on until they fit in `limit` characters together: results of one
+        step that are larger than the model's context would fail every call from here on. The whole result is saved."""
+        found = [m for m in self.messages[start:] if m["role"] == "tool"]
+        cap = compaction.cap_for([len(str(m["content"])) for m in found], limit)
+        for m in found:
+            if len(text := str(m["content"])) > cap:
+                where = self.executor.save_spill(m["name"], text) if self.executor else ""
+                m["content"] = compaction.clip(text, max(0, cap - 300), " to fit this model's context"  # 300: this note
+                                               + (f"; the whole result is in the case artifacts as {where}" if where else ""))
 
     def export_state(self) -> dict[str, Any]:
         return {"name": self.name, "agent_id": self.agent_id, "model": self.backend.profile_name, "usage": self.usage,
@@ -997,7 +1085,18 @@ class Harness:
                       max_steps, self.emit, agent_id=agent_id, on_save=self._on_save,
                       transcript_name=f"{self.session}__{agent_id}__{self._agent_seq:03d}.json")
         agent.budget_of = lambda: self.budget
+        agent.facts = lambda limit: self._compact_facts(agent_id == "lead", limit)
         return agent
+
+    def _compact_facts(self, lead: bool, limit: int) -> str:
+        """The case's records (for the orchestrator also its subagents' tasks) for a compacted context: they come from
+        what was saved, not from the model's memory of it."""
+        text = ""
+        for n in (25, 10, 5):
+            text = self.case.summary(n) + (f"\n\nSubagents:\n{self._list_subagents()}" if lead and self.subagents else "")
+            if len(text) <= limit:
+                break
+        return self.executor.redactor.redact(compaction.clip(text, limit, "; case_summary shows all"))[0]
 
     def _new_lead(self) -> Agent:
         allow = list(self.cfg.orchestration.get("lead_tools") or DEFAULT_LEAD_TOOLS)
@@ -1626,7 +1725,29 @@ class Harness:
             parts.append(self.skills.index_block(LEAD, text))
         if mem or self.case.data["findings"]:
             parts.append(f"# Current case state\n{self.case.summary(10)}")
-        return await self.lead.turn("\n\n".join(parts))
+        return await self.lead.turn("\n\n".join(parts), text)
+
+    def check_compact(self) -> None:
+        """Raises when there is nothing to compact, or when an interrupted operation still needs this context."""
+        if not self.lead or len(self.lead.messages) <= 1:
+            raise ValueError("there is nothing to compact in this conversation yet")
+        if self.interrupted_operation():
+            raise ValueError("resume or end the interrupted operation first")
+
+    async def compact(self, note: str = "", by: str = "") -> str:
+        """Compact the orchestrator's context now, at the analyst's request, while nothing runs."""
+        assert self.lead
+        self.refresh_models()
+        self.compact_next(note, by)
+        self.emit("compact_start", {"note": note.strip()[:1000], **({"by": by} if by else {})})
+        return await self.lead._compact_requested()
+
+    def compact_next(self, note: str = "", by: str = "") -> None:
+        """The same during a run: before the orchestrator's next model call, never while one is under way."""
+        assert self.lead
+        note = note.strip()[:1000]
+        self.audit.record("compact_requested", note=note, by=by or self.cfg.operator)
+        self.lead.compact_request = (note, by)
 
     async def retro(self) -> str:
         """Retrospective. Each subagent reflects on its own work and revises its skills, then the

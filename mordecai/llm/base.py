@@ -206,7 +206,8 @@ def to_text_mode(messages: list[dict[str, Any]], tools: list[ToolSpec]) -> list[
 
 
 def message_chars(m: dict[str, Any]) -> int:
-    return len(json.dumps(m, default=str))
+    """The message as it is sent: without the harness's own keys, and as the provider's blocks where those are replayed."""
+    return len(json.dumps(m.get("_anthropic") or {k: v for k, v in m.items() if not k.startswith("_")}, default=str))
 
 
 def estimate_tokens(messages: list[dict[str, Any]]) -> int:

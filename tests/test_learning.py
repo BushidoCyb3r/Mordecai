@@ -405,7 +405,7 @@ def test_compaction_is_counted_and_keeps_the_longest_tail_that_fits():
 
         async def chat(self, messages, tools, **kw):
             self.calls += 1
-            return types.SimpleNamespace(text="summary", usage={"input": 300, "output": 20, "cached": 0})
+            return types.SimpleNamespace(text="summary of the older messages", stop_reason="stop", usage={"input": 300, "output": 20, "cached": 0})
 
     backend, budget = Backend(), Budget({}, lambda *a: None)
     agent = Agent("lead", "system", backend, None, [], 10, lambda k, d: None)
@@ -417,8 +417,9 @@ def test_compaction_is_counted_and_keeps_the_longest_tail_that_fits():
     want = next(i for i in range(2, len(before))  # the cut as it was made before: every tail measured
                 if before[i]["role"] in ("user", "assistant") and estimate_tokens(before[i:]) <= 0.4 * 1000)
     asyncio.run(agent._maybe_compact())
-    assert backend.calls == 1 and agent.messages[1]["content"].startswith("[Compacted history")
-    assert agent.messages[2:] == before[want:]
+    assert backend.calls == 1 and agent.messages[1]["content"] == before[1]["content"]  # the first request stays
+    assert agent.messages[2]["content"].startswith("[Compacted history")
+    assert agent.messages[3:] == before[want:]
     assert agent.usage["input"] == 300 and agent.usage["output"] == 20 and budget.tokens == 320
 
 

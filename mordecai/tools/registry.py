@@ -184,14 +184,19 @@ class ToolExecutor:
             wrapped += "\n" + HARNESS_NOTE.format(n=redacted)
         return wrapped, is_error
 
+    def save_spill(self, name: str, out: str) -> str:
+        """Save a whole result; its path in the case's artifacts folder, as case_read_artifact takes it."""
+        self.spill_dir.mkdir(parents=True, exist_ok=True)
+        spill = self.spill_dir / f"{_attr(name)}_{uuid.uuid4().hex[:8]}.txt"
+        spill.write_text(out, encoding="utf-8")
+        return f"{spill.parent.name}/{spill.name}"
+
     def _wrap(self, name: str, server: str, out: str, pager: str = "") -> str:
         if len(out) > self.max_chars:
-            self.spill_dir.mkdir(parents=True, exist_ok=True)
-            spill = self.spill_dir / f"{_attr(name)}_{uuid.uuid4().hex[:8]}.txt"
-            spill.write_text(out, encoding="utf-8")
+            where = self.save_spill(name, out)
+            spill = self.spill_dir / Path(where).name
             head = out[: self.max_chars]
             nxt = len(head.encode("utf-8"))  # the byte offset the rest starts at
-            where = f"{spill.parent.name}/{spill.name}"  # in the case's artifacts folder
             if pager == "case_read_artifact":
                 how = (f'read on with case_read_artifact(path="{where}", offset={nxt}), search it with its find '
                        "argument, or narrow your query")

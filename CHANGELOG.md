@@ -6,6 +6,25 @@ page show the build that is running.
 
 ## [Unreleased]
 
+### Added
+- **Compact context**: click the context meter in the dashboard's status bar (also in the conversation menu and Ctrl K),
+  or type `/compact` in the terminal, to shorten Mordecai's context now, with an optional note on what to keep. During a
+  run it waits for the current step to end. The feed shows the notes that replaced the older messages.
+
+### Changed
+- Compacting a context keeps the requests word for word, also after several compactions and a resume, and reads the
+  findings, indicators and subagent tasks from the case again instead of trusting the model's memory of them.
+- The model that writes the notes now sees the queries, not only the tool names, and the start and end of long results.
+- The notes come back marked as untrusted data, not as a message from the analyst.
+- Tool definitions count toward the context's size, so a small model compacts before it reaches its real limit.
+- After compacting, an agent waits until its context has grown again, so a small context is not compacted at every step.
+
+### Fixed
+- An empty, refused, repeating or failed summary replaced the older messages, or ended the run. It is asked for once more;
+  if that fails too, nothing is removed and the feed says why.
+- Compacting after a step with very large results could separate them from their calls, which model servers can refuse.
+  Results larger than the model's context are now shortened to fit, and the whole result is saved in the case artifacts.
+
 ## [0.4.4] - 2026-12-21
 
 ### Fixed

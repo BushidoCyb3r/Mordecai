@@ -206,7 +206,9 @@ provider-side fallbacks. Switch with the picker, `--model`,
   of the session. `stream: false` disables OpenAI-compatible request streaming; for Anthropic it only hides
   incremental text (the API request still streams). In `tool_mode: text`, `<tool_call>` blocks are held
   back from the stream and only the surrounding prose is shown.
-- `context_tokens` drives automatic history compaction. Tool output above `max_tool_result_chars` is
+- `context_tokens` drives automatic history compaction: at 75% (tool definitions included) the older messages become
+  notes the model writes from them. The requests stay word for word, and the case's records are read from the case again.
+  *Compact context* in the dashboard, or `/compact [what to keep]`, does it at once. Tool output above `max_tool_result_chars` is
   written to the case's `artifacts/spill/` folder, and any agent with the case tools pages or searches it with
   `case_read_artifact`, which keeps small-context local models usable.
 
@@ -724,7 +726,8 @@ last full result.
 
 ```
 mordecai/
-  agent.py          agent loop, compaction, orchestrator + subagents, Harness
+  agent.py          agent loop, orchestrator + subagents, Harness
+  compaction.py     what an agent keeps, summarizes and is told when its context is compacted
   history.py        persistent conversations (feed + agent contexts), kept until deleted
   skills.py         expert skills: versions, review, retrieval, scoring, SKILL.md import/export
   policy.py audit.py   policy gate + approvals, hash-chained audit log (safe for several writer processes)
