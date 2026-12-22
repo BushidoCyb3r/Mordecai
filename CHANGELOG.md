@@ -9,8 +9,8 @@ page show the build that is running.
 ## [0.5.0] - 2026-12-22
 
 ### Added
-- **Dashboard**. Start a conversation from the centered message box or pick Triage alerts, Hunt threats,
-  Analyze evidence or Draft a report. The Playbook menu still lists every available playbook.
+- **Dashboard**. The new conversation screen centers the message box below the glowing flask.
+  Choose Triage alerts, Hunt threats, Analyze evidence or Draft a report, or open the full Playbook menu.
 - **Replies**. Copy a finished reply or expand **Show data** under a time chart to see its original table.
 - **Compact context**: click the context meter in the dashboard's status bar (also in the conversation menu and Ctrl K),
   or type `/compact` in the terminal, to shorten Mordecai's context now, with an optional note on what to keep. During a
