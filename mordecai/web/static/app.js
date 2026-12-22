@@ -32,6 +32,10 @@ function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTi
 function svgEl(tag, attrs) { const n = document.createElementNS(SVGNS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v)); return n; }
 
 const ICONS = {
+  folder: [["path", { d: "M3 18V6a2 2 0 0 1 2-2h5l2.5 3H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" }]],
+  write: [["path", { d: "M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6M10 14l.6-3.3L18 3.3a2 2 0 0 1 2.8 2.8l-7.4 7.4z" }]],
+  target: [["circle", { cx: 12, cy: 12, r: 8 }], ["circle", { cx: 12, cy: 12, r: 2 }], ["path", { d: "M2 12h4M18 12h4M12 2v4M12 18v4" }]],
+  fingerprint: [["path", { d: "M3 11a9 9 0 0 1 17-4M21 11l-.3 4M6 6c-3 3-2 6-3 10M7 18c2-3 0-9 4-10a4 4 0 0 1 5 4c0 4-1 7-2 9M12 12c-.1 4-1 7-2 8M18 19l.8-3" }]],
   plus: [["path", { d: "M12 5v14" }], ["path", { d: "M5 12h14" }]],
   search: [["circle", { cx: 11, cy: 11, r: 6.5 }], ["path", { d: "m16 16 4 4" }]],
   chevR: [["path", { d: "m9 6 6 6-6 6" }]],
@@ -158,7 +162,42 @@ function inline(text) {
   if (last < text.length) frag.append(document.createTextNode(text.slice(last)));
   return frag;
 }
-function md(src) {
+// Plot only evenly spaced clock readings. Keep the exact table available under the chart.
+function timeChart(table) {
+  const rows = table.rows;
+  if (rows.length < 5 || rows.length > 97 || table.querySelector("td > *, th > *")) return null;
+  const [time, metric] = rows[0].cells;
+  if (rows[0].cells.length !== 2 || !/^time( \(UTC\)| UTC)?$/i.test(time.textContent) || !metric.textContent) return null;
+  const values = [], labels = [];
+  let previous, interval;
+  for (let i = 1; i < rows.length; i++) {
+    const cells = rows[i].cells;
+    if (cells.length !== 2) return null;
+    const label = cells[0].textContent, value = cells[1].textContent;
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(label) || !/^\d{1,15}$/.test(value)) return null;
+    const minutes = Number(label.slice(0, 2)) * 60 + Number(label.slice(3));
+    if (i === 2) interval = minutes - previous;
+    if (i > 1 && (interval <= 0 || minutes - previous !== interval)) return null;
+    previous = minutes;
+    labels.push(label); values.push(Number(value));
+  }
+  const peak = Math.max(...values);
+  if (!peak) return null;
+  const bars = values.map((v, i) => el("span", { class: v === peak ? "peak" : "", title: labels[i] + " · " + v,
+    css: { height: 100 * v / peak + "%" } }));
+  return el("figure", { class: "time-chart" },
+    el("figcaption", {}, el("strong", { text: metric.textContent }), el("span", { text: "Peak " + peak }), time.textContent),
+    el("div", { class: "bars", "aria-hidden": "true" }, bars),
+    el("div", { class: "axis" }, [0, Math.floor(values.length / 2), values.length - 1].map((i) => el("span", { text: labels[i] }))),
+    el("details", {}, el("summary", { text: "Show data" }), table));
+}
+function reply(text) {
+  const body = md(text, true);
+  body.append(el("button", { type: "button", class: "btn btn-ghost icon-btn", title: "Copy reply", "aria-label": "Copy reply",
+    onclick: () => copyText(text) }, icon("copy", 17)));
+  return body;
+}
+function md(src, charts = false) {
   const root = el("div", { class: "md" });
   const lines = String(src || "").replace(/\r/g, "").split("\n");
   let i = 0, list = null, para = [];
@@ -182,7 +221,7 @@ function md(src) {
         tbl.append(el("tr", {}, cells.map((c) => el(header ? "th" : "td", {}, inline(c)))));
         header = false; i++;
       }
-      root.append(tbl); continue;
+      root.append((charts && timeChart(tbl)) || tbl); continue;
     }
     if (/^\s*>\s?/.test(ln)) {
       flush(); const buf = [];
@@ -264,8 +303,8 @@ const S = {
   st: null, convs: [], view: "ops", lastSeq: 0, stateSeq: 0, es: null, connected: false,
   replaying: false, loading: false, buffer: [], feedStart: 0,
   pending: new Map(), approvalCards: new Map(),
-  subs: new Map(), turns: [], turn: null, hero: null,
-  insp: { open: pref("insp", "1") === "1", tab: "findings", thread: null },
+  subs: new Map(), turns: [], turn: null,
+  insp: { open: pref("insp", "0") === "1", tab: "findings", thread: null },
   subframeOpen: null, playbook: "", running: false, runLabel: "", telemetry: null, audit: null,
   drafts: new Map(), queued: new Map(), dialogs: [], menu: null, ui: {},
   follow: true, feedTop: 0, feedHeight: 0, // the feed keeps to its newest line until you scroll up
@@ -371,30 +410,72 @@ function tierChip(tier) { return tier && tier !== "auto" ? el("span", { class: "
 
 /* ================================================================ sidebar */
 function navItem(view, ic, label, extra) {
-  return el("a", { class: "navi" + (S.view === view ? " on" : ""), href: view === "ops" ? "#/" : "#/" + view, "aria-current": S.view === view ? "page" : null },
+  return el("a", { class: "navi" + (S.view === view ? " on" : ""), href: view === "ops" ? "#/" : "#/" + view,
+    onclick: () => { if (S.view === view && $("side").classList.contains("open")) toggleSide(); },
+    "aria-current": S.view === view ? "page" : null },
     icon(ic), label, extra || null);
 }
-function renderSide() { keepFocus($("side"), drawSide); }
+const narrow = matchMedia("(max-width: 930px)");
+const overlayCase = matchMedia("(max-width: 1180px)");
+function syncDrawers() {
+  const side = $("side"), panel = $("insp");
+  const drawer = narrow.matches && side.classList.contains("open");
+  const overlay = overlayCase.matches && !panel.hidden && !drawer;
+  if (!narrow.matches) side.classList.remove("open");
+  $("main").inert = overlay || drawer;
+  side.inert = overlay;
+  panel.inert = drawer;
+  $("shade").hidden = !overlay && !drawer;
+  if (overlay && !panel.contains(document.activeElement) && !S.dialogs.length) panel.querySelector("button")?.focus();
+}
+function toggleSide() {
+  const side = $("side");
+  if (narrow.matches) side.classList.toggle("open");
+  else side.classList.toggle("collapsed");
+  syncDrawers();
+  if (!$("main").inert && !side.offsetWidth) focusSidebarButton();
+  else if (!side.inert) side.querySelector(".collapse").focus();
+}
+function focusSidebarButton() {
+  $(S.view === "ops" ? "view-ops" : "main").querySelector(".menu-btn").focus();
+}
+function sidebarButton() {
+  return el("button", { type: "button", class: "btn btn-ghost icon-btn menu-btn", "aria-label": "Open sidebar",
+    "aria-controls": "side", onclick: toggleSide }, icon("menu", 20));
+}
+function renderSide() {
+  const side = $("side"), top = side.querySelector(".side-scroll")?.scrollTop || 0;
+  const navTop = side.querySelector(".side-nav")?.scrollTop || 0;
+  keepFocus(side, drawSide);
+  if (!S.st) return;
+  side.querySelector(".side-scroll").scrollTop = top;
+  side.querySelector(".side-nav").scrollTop = navTop;
+}
 function drawSide() {
   const st = S.st; if (!st) return;
   const side = clear($("side"));
   const top = el("div", { class: "side-top" },
-    el("div", { class: "brand" }, logo(30), el("div", { class: "wordmark" }, el("span", { class: "w2", text: "Mordecai" }))),
-    el("button", { type: "button", class: "btn side-btn", title: "New conversation (Ctrl+Shift+O)", onclick: newConversation, disabled: S.running }, icon("plus"), "New conversation"),
-    el("button", { type: "button", class: "btn btn-ghost side-btn", onclick: openPalette }, icon("search"), "Search or run a command", el("span", { class: "kbd", text: "Ctrl K" })));
+    el("div", { class: "brand" }, logo(38), el("span", { class: "wordmark", text: "Mordecai" }),
+      el("button", { type: "button", class: "btn btn-ghost icon-btn collapse", "aria-label": "Close sidebar", onclick: toggleSide }, icon("panel", 19))),
+    el("button", { type: "button", class: "btn side-btn", title: "New conversation (Ctrl+Shift+O)", onclick: newConversation, disabled: S.running }, icon("write", 19), "New conversation"),
+    el("button", { type: "button", class: "btn btn-ghost side-btn", title: "Search or run a command", onclick: openPalette }, icon("search", 19), "Search", el("span", { class: "kbd", text: "Ctrl K" })));
   const scroll = el("div", { class: "side-scroll" });
-  scroll.append(el("div", { class: "group-head" }, el("span", { text: st.case.id }), el("span", { text: st.case.status || "open" })));
-  if (!st.conversation) {
-    scroll.append(el("div", { class: "conv-wrap" }, el("div", { class: "conv on" },
-      el("span", { class: "conv-title" }, el("span", { class: "dot red" }), el("span", { class: "ellipsis", text: "New conversation" })),
-      el("span", { class: "conv-meta", text: "Saved when you send the first message" }))));
+  const today = new Date(), yesterday = new Date();
+  yesterday.setDate(today.getDate() - 1);
+  let last;
+  for (const c of S.convs) {
+    const day = new Date(toEpoch(c.updated) * 1000).toDateString();
+    const group = day === today.toDateString() ? "Today" : day === yesterday.toDateString() ? "Yesterday" : "Earlier";
+    if (group !== last) scroll.append(el("div", { class: "group-head", text: group }));
+    last = group;
+    scroll.append(convRow(c));
   }
-  for (const c of S.convs) scroll.append(convRow(c));
-  if (!S.convs.length && st.conversation) scroll.append(el("div", { class: "conv-meta", text: "No saved conversations" }));
+  if (!S.convs.length) scroll.append(el("div", { class: "group-head", text: "No saved conversations" }));
   const cand = Object.entries(st.memory || {}).filter(([k]) => k.endsWith("/candidate")).reduce((a, [, v]) => a + v, 0);
   const up = Object.values(st.connectors || {}).filter((v) => String(v).startsWith("connected")).length;
   const total = Object.keys(st.connectors || {}).length;
   const nav = el("div", { class: "side-nav" },
+    el("div", { class: "group-head", text: "Workspace" }),
     navItem("ops", "chat", "Operations", S.pending.size ? el("span", { class: "count red", css: { marginLeft: "auto" }, text: S.pending.size }) : null),
     navItem("learning", "star", "Learning", (st.learning || {}).all ? el("span", { class: "count warn", css: { marginLeft: "auto" }, "aria-label": `(${st.learning.all} waiting for review)`, text: st.learning.all }) : null),
     navItem("skills", "book", "Skills", st.skills.pending_review ? el("span", { class: "count warn", css: { marginLeft: "auto" }, text: st.skills.pending_review }) : null),
@@ -415,13 +496,12 @@ function drawSide() {
 function convRow(c) {
   const active = S.st.conversation && c.id === S.st.conversation.id;
   const live = active && S.running;
-  const dot = live ? (S.pending.size ? "dot warn live" : "dot red live") : "dot";
   const meta = live ? (S.pending.size ? "Waiting on you" : "Running") : `${plural(c.events, "event")} · ${fmtRel(c.updated)}`;
   return el("div", { class: "conv-wrap" },
-    el("button", { type: "button", class: "conv" + (active ? " on" : ""), "aria-current": active ? "true" : null, title: c.title || "Untitled",
-      onclick: () => { if (!active) openConversation(c.id); $("side").classList.remove("open"); go("ops"); } },
-      el("span", { class: "conv-title" }, el("span", { class: dot }), el("span", { class: "ellipsis", text: c.title || "Untitled" })),
-      el("span", { class: "conv-meta", text: meta })),
+    el("button", { type: "button", class: "conv" + (active ? " on" : ""), "aria-current": active ? "true" : null, title: `${c.title || "Untitled"} · ${meta}`,
+      onclick: () => { if (!active) openConversation(c.id); go("ops"); } },
+      el("span", { class: "ellipsis", text: c.title || "Untitled" }),
+      live ? el("span", { class: "conv-meta" }, el("span", { class: S.pending.size ? "dot warn live" : "dot red live" }), meta) : null),
     el("div", { class: "conv-actions" },
       el("button", { type: "button", class: "btn btn-ghost icon-btn btn-sm", title: "Rename", "aria-label": "Rename conversation", onclick: () => renameDialog(c) }, icon("edit", 14)),
       el("button", { type: "button", class: "btn btn-ghost icon-btn btn-sm", title: "Delete", "aria-label": "Delete conversation", onclick: () => deleteDialog(c) }, icon("trash", 14))));
@@ -432,32 +512,38 @@ function buildOps() {
   const v = clear($("view-ops"));
   const ui = S.ui;
   ui.title = el("h1", { class: "ellipsis" });
-  ui.sub = el("div", { class: "sub ellipsis" });
+  ui.sub = el("span", { class: "sub ellipsis" });
   ui.posture = el("span", { class: "posture" });
   ui.gate = el("span", { class: "posture gate", hidden: true }, icon("shield", 13), "APPROVE EVERYTHING");
-  ui.inspBtn = el("button", { type: "button", class: "btn btn-ghost icon-btn", "aria-label": "Toggle case panel", title: "Case panel (Ctrl+.)", onclick: toggleInsp }, icon("panel"));
+  ui.inspBtn = el("button", { type: "button", class: "btn case-btn", "aria-label": "Toggle case panel", title: "Case panel (Ctrl+.)", onclick: toggleInsp },
+    icon("panel", 19), el("span", { text: "Case panel" }));
   const more = el("button", { type: "button", class: "btn btn-ghost icon-btn", "aria-label": "Conversation actions", title: "Conversation actions",
-    onclick: (e) => openMenu(e.currentTarget, convMenuItems()) }, icon("more"));
-  const menuBtn = el("button", { type: "button", class: "btn btn-ghost icon-btn menu-btn", "aria-label": "Open sidebar", onclick: () => $("side").classList.toggle("open") }, icon("menu"));
-  const top = el("header", { class: "topbar" }, menuBtn, el("div", { class: "topbar-title" }, ui.title, ui.sub), ui.gate, ui.posture, ui.inspBtn, more);
+    onclick: (e) => openMenu(e.currentTarget, convMenuItems()) }, icon("more", 19));
+  const top = el("header", { class: "topbar" }, sidebarButton(),
+    el("div", { class: "topbar-title" }, icon("folder", 19), ui.sub, ui.title), ui.gate, ui.posture, ui.inspBtn, more);
   ui.resume = el("div", { class: "banner resume", role: "region", "aria-label": "Interrupted operation", hidden: true });
   ui.banner = el("div", { class: "banner", role: "region", "aria-label": "Approval needed", hidden: true });
   ui.feed = el("div", { class: "feed", role: "log", "aria-label": "Operation feed" });
   ui.jump = el("button", { type: "button", class: "btn jump", hidden: true, onclick: scrollBottom }, icon("chevD", 15), "Jump to latest");
   ui.feedScroll = el("div", { class: "feed-scroll", onscroll: onFeedScroll }, ui.feed, ui.jump);
   ui.subframe = el("div", { class: "subframe", hidden: true });
-  ui.input = el("textarea", { id: "composer", rows: 1, placeholder: "Task Mordecai…", "aria-label": "Message Mordecai", oninput: onComposerInput, onkeydown: onComposerKey });
+  ui.input = el("textarea", { id: "composer", rows: 1, "aria-label": "Message Mordecai", oninput: onComposerInput, onkeydown: onComposerKey });
   ui.pbPill = el("div", { class: "pb-pill", hidden: true });
   ui.queue = el("div", { class: "queue", role: "list", "aria-label": "Queued messages", hidden: true });
-  ui.pbBtn = el("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: (e) => openMenu(e.currentTarget, playbookMenu()) }, icon("list", 15), "Playbook");
+  ui.pbBtn = el("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: (e) => openMenu(e.currentTarget, playbookMenu()) }, icon("book", 17), "Playbook", icon("chevD", 13));
   ui.modelBtn = el("button", { type: "button", class: "btn btn-ghost btn-sm", title: "Mordecai's model (config/models.yaml)", onclick: (e) => openModelMenu(e.currentTarget) });
   ui.sendBtn = el("button", { type: "submit", class: "btn btn-primary icon-btn", "aria-label": "Send", title: "Send" }, icon("up", 16, 2));
   const form = el("form", { class: "composer", onsubmit: (e) => { e.preventDefault(); sendOrStop(); } },
     ui.queue, ui.pbPill, ui.input,
-    el("div", { class: "composer-bar" }, ui.pbBtn, ui.modelBtn, el("span", { class: "hint", text: "Enter to send · Shift+Enter for a new line" }), ui.sendBtn));
+    el("div", { class: "composer-bar" }, ui.pbBtn, ui.modelBtn, ui.sendBtn));
   ui.status = el("div", { class: "statusbar" });
-  const dock = el("div", { class: "dock" }, el("div", { class: "dock-inner" }, ui.subframe, form, ui.status));
-  v.append(top, ui.resume, ui.banner, ui.feedScroll, dock);
+  ui.shortcuts = el("div", { class: "pb-grid" });
+  const hero = el("div", { class: "hero" }, el("div", { class: "art" }, wave(), logo(91)), el("h2", { text: "What should we investigate?" }));
+  const dock = el("div", { class: "dock" }, el("div", { class: "dock-inner" }, hero, ui.subframe, form, ui.shortcuts));
+  v.append(top, ui.resume, ui.banner, ui.feedScroll, dock, ui.status);
+  $("main").insertBefore(sidebarButton(), $("view-page"));
+  $("shade").onclick = () => $("side").classList.contains("open") ? toggleSide() : toggleInsp();
+  narrow.onchange = overlayCase.onchange = syncDrawers;
   // Opening a step or the work list is reading: stop following, and keep the row you clicked where it is (the
   // browser's scroll anchoring may keep the text below it in place instead).
   let clicked = null;
@@ -475,9 +561,11 @@ function renderHeader() {
   const c = st.conversation;
   S.ui.title.textContent = c ? (c.title || "Untitled") : "New conversation";
   const n = [...S.subs.values()].filter((s) => s.expert).length;
-  S.ui.sub.textContent = `${st.case.id} · Mordecai on ${modelLabel(st.model)}${n ? " · " + plural(n, "subagent") : ""}`;
+  S.ui.sub.textContent = "Case " + st.case.id;
+  S.ui.sub.title = `${st.case.id} · ${st.case.status || "open"} · ${modelLabel(st.model)}${n ? " · " + plural(n, "subagent") : ""}`;
+  S.ui.title.title = S.ui.title.textContent;
   const respond = st.posture === "respond";
-  clear(S.ui.posture).append(el("span", { class: "dot" + (respond ? " red" : "") }), respond ? "RESPOND" : "OBSERVE");
+  clear(S.ui.posture).append(icon("shield", 17), respond ? "Respond" : "Observe");
   S.ui.posture.className = "posture" + (respond ? " respond" : "");
   S.ui.posture.title = (respond ? "Response actions are possible (each still passes policy and approval)" : "Observe only: response actions are denied") + ". Change it in Settings.";
   S.ui.gate.hidden = !st.gated;
@@ -575,7 +663,8 @@ function renderStatus() {
 }
 function renderComposerState() {
   const st = S.st; if (!st) return;
-  clear(S.ui.modelBtn).append(el("span", { class: "dot ok" }), modelLabel(st.model), icon("chevD", 14));
+  clear(S.ui.modelBtn).append(icon("box", 17), el("span", { class: "ellipsis", text: modelLabel(st.model) }), icon("chevD", 13));
+  S.ui.modelBtn.title = "Mordecai’s model · " + modelLabel(st.model);
   S.ui.modelBtn.disabled = S.running;
   const btn = clear(S.ui.sendBtn);
   const typed = !!(S.ui.input.value.trim() || S.playbook);
@@ -583,7 +672,7 @@ function renderComposerState() {
   else if (S.running) { btn.append(icon("stop", 15, 2.2)); btn.setAttribute("aria-label", "Stop the operation"); btn.title = "Stop the operation"; }
   else { btn.append(icon("up", 16, 2)); btn.setAttribute("aria-label", "Send"); btn.title = "Send"; }
   S.ui.input.placeholder = S.running ? "Mordecai is working. Type to queue a message for when it finishes."
-    : st.interrupted ? "Resume or end the interrupted operation above, or send a new task (that ends it)" : "Task Mordecai…";
+    : st.interrupted ? "Resume or end the interrupted operation above, or send a new task (that ends it)" : st.conversation ? "Ask a follow-up…" : "Ask Mordecai anything…";
   if (S.playbook) {
     clear(S.ui.pbPill).append(icon("list", 13), `Playbook: ${humanPb(S.playbook)}`,
       el("button", { type: "button", "aria-label": "Remove playbook", onclick: () => setPlaybook("") }, icon("x", 13, 2)));
@@ -591,7 +680,13 @@ function renderComposerState() {
   } else S.ui.pbPill.hidden = true;
   renderQueue();
 }
-function setPlaybook(p) { S.playbook = p; renderComposerState(); S.ui.input.focus(); }
+function focusComposer() {
+  if (S.view !== "ops") go("ops");
+  if ($("side").classList.contains("open")) toggleSide();
+  if ($("main").inert) toggleInsp();
+  S.ui.input.focus();
+}
+function setPlaybook(p) { S.playbook = p; renderComposerState(); focusComposer(); }
 function onComposerInput() {
   const ta = S.ui.input; ta.style.height = "auto"; ta.style.height = Math.min(240, ta.scrollHeight) + "px";
   if (S.st && S.st.conversation) S.drafts.set(S.st.conversation.id, ta.value);
@@ -624,14 +719,13 @@ async function send(text, playbook, fromComposer) {
     if (cid) S.drafts.delete(cid);
   }
   const mine = S.sent = { root: el("section", { class: "turn sending" }, bubbleRow({ text, playbook }, "Sending…")), text, playbook: playbook || "", by: S.st ? S.st.user : "", busy: true };
-  if (S.hero) { S.hero.remove(); S.hero = null; }
   S.ui.feed.append(mine.root); scrollBottom();
   try {
     await api("/api/message", { text, playbook: mine.playbook });
     mine.busy = false;
   } catch (e) {
     mine.busy = false;
-    if (S.sent === mine) { dropSent(); showHero(); }
+    if (S.sent === mine) dropSent();
     if (fromComposer) {
       const now = S.st && S.st.conversation ? S.st.conversation.id : "";
       if (now !== cid) { if (cid && !S.drafts.get(cid)) S.drafts.set(cid, text); }
@@ -698,7 +792,7 @@ function scrollBottom() {
   S.follow = true; S.feedTop = sc.scrollTop; S.feedHeight = sc.scrollHeight; S.ui.jump.hidden = true;
 }
 function resetFeed() {
-  clear(S.ui.feed); S.turns = []; S.turn = null; S.hero = null; S.subs.clear(); S.approvalCards.clear(); S.insp.thread = null;
+  clear(S.ui.feed); S.turns = []; S.turn = null; S.subs.clear(); S.approvalCards.clear(); S.insp.thread = null;
   S.live.clear(); S.feedStart = 0; S.sent = null; S.follow = true;
 }
 // Long conversations: only the newest FEED_KEEP turns stay in the page. Older ones are detached (kept in memory, still
@@ -736,14 +830,31 @@ function showEarlier(n) {
   syncMore();
   sc.scrollTop += sc.scrollHeight - before; // keep what you were reading where it was
 }
-function showHero() {
-  if (S.hero || S.turns.length || !S.st) return;
-  const pbs = (S.st.playbooks || []).map((p) => el("button", { type: "button", class: "pb-card", onclick: () => setPlaybook(p) },
-    el("strong", { text: humanPb(p) }), el("span", { text: PB_DESC[p] || "Run this playbook" })));
-  S.hero = el("div", { class: "hero" }, logo(76, "mark"), el("h2", { text: "What are we defending today?" }),
-    el("p", { text: "Describe the alert, hunt or incident in plain language. Mordecai plans the work, tasks expert subagents and asks you before any response action." }),
-    el("div", { class: "pb-grid" }, pbs));
-  S.ui.feed.append(S.hero);
+function wave() {
+  const svg = svgEl("svg", { viewBox: "0 0 800 170", preserveAspectRatio: "none", "aria-hidden": "true" });
+  const gradient = svgEl("linearGradient", { id: "signal" });
+  for (const [offset, opacity] of [[0, 0], [.29, 1], [.5, 0], [.72, 1], [1, 0]]) {
+    gradient.append(svgEl("stop", { offset, "stop-color": "#ff414b", "stop-opacity": opacity }));
+  }
+  svg.append(gradient);
+  for (let i = 0; i < 32; i++) {
+    const t = i / 31;
+    svg.append(svgEl("path", { fill: "none", stroke: "url(#signal)", "stroke-width": .85, opacity: .13 + .43 * (1 - t) ** 3,
+      d: `M0 ${81 + 38*t} C110 ${61 + 116*t} 130 ${153 - 147*t} 232 ${87 - 22*t} S318 ${121 + 22*t} 400 89 S489 ${10 + 162*t} 568 ${80 + 20*t} S696 ${59 - 72*t} 800 ${97 + 12*t}` }));
+  }
+  for (let i = 1; i <= 60; i++) {
+    const x = 400 + 290 * Math.sin(i * 17);
+    if (Math.abs(x - 400) > 52) svg.append(svgEl("circle", { cx: x, cy: 85 + 49 * Math.cos(i * 13), r: .6 + (i % 4) * .2, fill: "#ff5156", opacity: .52 }));
+  }
+  return svg;
+}
+function playbookShortcuts(playbooks) {
+  const picks = [["triage", "alert", "Triage alerts"], ["hunt", "target", "Hunt threats"],
+    ["forensics", "fingerprint", "Analyze evidence"], ["report", "file", "Draft a report"]];
+  for (const [id, ic, label] of picks) {
+    if (playbooks.includes(id)) S.ui.shortcuts.append(el("button", { type: "button", class: "btn pb-card", title: PB_DESC[id],
+      onclick: () => setPlaybook(id) }, icon(ic, 17), label));
+  }
 }
 function bubbleRow(data, meta, title) {
   return el("div", { class: "bubble-row" },
@@ -752,7 +863,6 @@ function bubbleRow(data, meta, title) {
 }
 function newTurn(kind, data, ts) {
   if (kind === "analyst") dropSent();
-  if (S.hero) { S.hero.remove(); S.hero = null; }
   if (S.turn && S.turn.running) finishTurn(S.turn, ts, null, true);
   const t = { kind, started: ts, ended: null, running: true, steps: 0, tools: 0, subs: new Set(), toggled: false, open: true,
     pending: new Map(), approvals: new Map(), cardEls: new Map(), endKey: "", text: data ? data.text : "", playbook: data ? data.playbook : "" };
@@ -779,9 +889,8 @@ function newTurn(kind, data, ts) {
   t.cards = el("div", { class: "cards" });
   t.extras = el("div", { class: "extras" });
   t.lead = el("div", { class: "lead", hidden: true },
-    el("div", { class: "avatar" }, logo(18)),
     el("div", { class: "lead-body" },
-      el("div", { class: "who" }, el("strong", { text: "Mordecai" }), el("span", { class: "muted", text: ` · ${fmtClock(ts)}` })),
+      el("div", { class: "who" }, logo(34), el("strong", { text: "Mordecai" }), el("span", { class: "muted small", text: fmtClock(ts) })),
       t.work, t.answer, t.cards, t.extras));
   t.root.append(t.lead);
   mutate(() => S.ui.feed.append(t.root));
@@ -1068,7 +1177,7 @@ const H = {
     if (!isLead(d)) { S.live.delete(d.agent_id); subLog(d.agent_id, "text", d, ev.ts); return; }
     const t = ensureTurn(ev.ts); t.lead.hidden = false;
     S.live.delete("lead"); dropLeadLive(t);
-    if (d.final) mutate(() => { if (t.answer.childNodes.length) t.answer.append(el("hr")); t.answer.append(md(d.text)); });
+    if (d.final) mutate(() => { if (t.answer.childNodes.length) t.answer.append(el("hr")); t.answer.append(reply(d.text)); });
     else addStep(t, { icon: "chat", what: firstLine(d.text, 220), note: true, body: d.text.length > 220 || d.text.includes("\n") ? () => md(d.text) : null });
   },
   decision(d, ev) {
@@ -1164,7 +1273,7 @@ const H = {
     const t = S.turn;
     S.live.delete("lead"); if (t) dropLeadLive(t);
     if (t) {
-      if (d.ok && d.text && !t.answer.childNodes.length) mutate(() => t.answer.append(md(d.text)));
+      if (d.ok && d.text && !t.answer.childNodes.length) mutate(() => t.answer.append(reply(d.text)));
       finishTurn(t, ev.ts, d);
       const n = (d.learning || {}).conversation;
       if (n) mutate(() => t.answer.append(el("div", { class: "toolbar", css: { marginTop: "10px" } },
@@ -1369,7 +1478,6 @@ function replay(evs) {
   }
   syncPending([...S.pending.values()]);
   settleSubs(S.st);
-  if (!S.turns.length) showHero();
   renderSubframe(); renderHeader(); renderBanner(); renderResume();
   scrollBottom();
 }
@@ -1433,7 +1541,6 @@ async function refreshState() {
   const caseChanged = applyState(st);
   renderSide(); renderHeader(); renderBanner(); renderResume(); renderStatus(); renderComposerState(); renderSubframe();
   if (caseChanged && !S.insp.thread) renderInsp();
-  if (!S.turns.length) showHero();
 }
 const scheduleRefresh = debounce(() => refreshState().catch(() => {}), 250);
 async function refreshConvs() { try { const d = await api("/api/conversations"); S.convs = d.conversations; renderSide(); } catch (e) { /* ignore */ } }
@@ -1461,7 +1568,7 @@ function connect() {
 /* ---------------------------------------------------------------- conversations */
 async function newConversation() {
   if (S.running) { toast("Stop the current operation first", true); return; }
-  try { await api("/api/conversations/new", {}); go("ops"); S.ui.input.focus(); } catch (e) { toast(e.message, true); }
+  try { await api("/api/conversations/new", {}); go("ops"); focusComposer(); } catch (e) { toast(e.message, true); }
 }
 async function openConversation(id) {
   try { await api(`/api/conversations/${encodeURIComponent(id)}/open`, {}); } catch (e) { toast(e.message, true); }
@@ -1557,7 +1664,12 @@ async function openModelMenu(anchor) {
 async function signOut() { try { await api("/api/logout", {}); } catch (e) { /* ignore */ } location.replace("/login"); }
 
 /* ================================================================ inspector (case panel / subagent thread) */
-function toggleInsp() { S.insp.open = !S.insp.open; setPref("insp", S.insp.open ? "1" : "0"); renderInsp(); renderHeader(); }
+function toggleInsp() {
+  S.insp.open = !S.insp.open;
+  setPref("insp", S.insp.open ? "1" : "0");
+  renderInsp(); renderHeader();
+  if (!S.insp.open) S.ui.inspBtn.focus();
+}
 function openThread(id, steer) {
   S.insp.thread = id; S.insp.open = true; renderInsp(); renderHeader();
   if (steer) setTimeout(() => { const t = $("steer-input"); if (t) t.focus(); }, 30);
@@ -1565,7 +1677,7 @@ function openThread(id, steer) {
 const renderInspSoon = debounce(() => renderInsp(), 80);
 function renderInsp() {
   const box = $("insp");
-  if (!S.st || S.view !== "ops" || !S.insp.open) { box.hidden = true; return; }
+  if (!S.st || S.view !== "ops" || !S.insp.open) { box.hidden = true; syncDrawers(); return; }
   box.hidden = false;
   const keepScroll = box.querySelector(".insp-body");
   const scrollTop = keepScroll ? keepScroll.scrollTop : 0;
@@ -1577,6 +1689,7 @@ function renderInsp() {
   const body = box.querySelector(".insp-body");
   if (body && keepScroll) body.scrollTop = scrollTop;
   restoreFocus(box, focus);
+  syncDrawers();
 }
 function inspClose() { return el("button", { type: "button", class: "btn btn-ghost icon-btn", "aria-label": "Close panel", title: "Close (Ctrl+.)", onclick: toggleInsp }, icon("x")); }
 function renderCase(box) {
@@ -1871,7 +1984,7 @@ function renderThread(box, s) {
   }
   if (!run) {
     body.append(el("div", { class: "thread-sec" }, el("div", { class: "muted small", text: `${s.id} keeps its context. Ask Mordecai to follow up with it to continue this line of work.` }),
-      el("div", {}, el("button", { type: "button", class: "btn btn-sm", onclick: () => { S.ui.input.value = `Follow up with ${s.id}: `; onComposerInput(); S.ui.input.focus(); } }, icon("chat", 14), "Follow up"))));
+      el("div", {}, el("button", { type: "button", class: "btn btn-sm", onclick: () => { S.ui.input.value = `Follow up with ${s.id}: `; onComposerInput(); focusComposer(); } }, icon("chat", 14), "Follow up"))));
   }
 }
 function threadRow(list, ic, what, detail, denied, body, note) {
@@ -1902,8 +2015,10 @@ function go(view, push = true) {
   S.view = view;
   $("view-ops").hidden = view !== "ops";
   $("view-page").hidden = view === "ops";
+  const fromSide = $("side").classList.contains("open");
   $("side").classList.remove("open");
   renderSide(); renderInsp();
+  if (fromSide) focusSidebarButton();
   if (view !== "ops") { clear($("view-page")); renderPage(view); } // a page you go to opens at the top
 }
 async function renderPage(view) {
@@ -2591,9 +2706,8 @@ function openDialog(o) {
   setTimeout(() => { const f = dlg.querySelector("input, textarea, .btn-primary, button:not(.icon-btn)"); if (f) f.focus(); }, 0);
   return handle;
 }
-function trapFocus(e) {
-  if (e.key !== "Tab" || !S.dialogs.length) return;
-  const dlg = S.dialogs[S.dialogs.length - 1].el;
+function trapFocus(e, dlg) {
+  if (e.key !== "Tab") return;
   const f = [...dlg.querySelectorAll("button, input, textarea, select, summary, a[href], [tabindex]:not([tabindex='-1'])")].filter((x) => !x.disabled && x.offsetParent !== null);
   if (!f.length) return;
   const first = f[0], last = f[f.length - 1];
@@ -2657,6 +2771,7 @@ function paletteItems() {
   return items;
 }
 function openPalette() {
+  if ($("side").classList.contains("open")) toggleSide();
   if (S.dialogs.some((d) => d.palette)) return;
   const all = paletteItems();
   let sel = 0, shown = all;
@@ -2706,24 +2821,29 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (S.menu) { closeMenu(true); return; }
     if (S.dialogs.length) { e.preventDefault(); S.dialogs[S.dialogs.length - 1].close(); return; }
-    if ($("side").classList.contains("open")) { $("side").classList.remove("open"); return; }
-    if (S.insp.thread) { S.insp.thread = null; renderInsp(); return; }
+    if ($("side").classList.contains("open")) { toggleSide(); return; }
+    if (S.insp.thread && !$("insp").hidden) { S.insp.thread = null; renderInsp(); return; }
+    if (!$("insp").hidden) toggleInsp();
     return;
   }
-  if (S.dialogs.length) { trapFocus(e); return; }
+  if (S.dialogs.length) { trapFocus(e, S.dialogs[S.dialogs.length - 1].el); return; }
+  if (e.key === "Tab" && !$("shade").hidden) {
+    trapFocus(e, $("side").classList.contains("open") ? $("side") : $("insp"));
+    return;
+  }
   const k = e.key.toLowerCase();
   if (mod && k === "k") { e.preventDefault(); openPalette(); }
   else if (mod && e.shiftKey && k === "o") { e.preventDefault(); newConversation(); }
   else if (mod && e.key === ".") { e.preventDefault(); if (S.view !== "ops") go("ops"); toggleInsp(); }
   else if (mod && e.key === "/") { e.preventDefault(); showShortcuts(); }
-  else if (e.key === "/" && !mod && !isTyping(e.target)) { e.preventDefault(); if (S.view !== "ops") go("ops"); S.ui.input.focus(); }
+  else if (e.key === "/" && !mod && !isTyping(e.target)) { e.preventDefault(); focusComposer(); }
 });
 function tick() {
   for (const t of S.turns) if (t.running) updateWorkHead(t);
   for (const n of document.querySelectorAll("[data-elapsed]")) { const s = S.subs.get(n.dataset.elapsed); if (s) n.textContent = elapsedText(s); }
   if (S.pending.size && S.view === "ops") renderBanner();
 }
-window.addEventListener("hashchange", (e) => { if (location.hash === "#composer") { history.replaceState(null, "", "#/" + (S.view === "ops" ? "" : S.view)); if (S.view !== "ops") go("ops"); S.ui.input.focus(); return; } route(e); });
+window.addEventListener("hashchange", (e) => { if (location.hash === "#composer") { history.replaceState(null, "", "#/" + (S.view === "ops" ? "" : S.view)); focusComposer(); return; } route(e); });
 window.addEventListener("popstate", route);
 
 // Sign-ins end after hours of no analyst activity. Background polling does not count; this ping (at most once a
@@ -2738,12 +2858,13 @@ function watchActivity() {
   for (const ev of ["pointerdown", "keydown", "wheel", "touchstart"]) addEventListener(ev, ping, { passive: true, capture: true });
 }
 (async function boot() {
-  if (innerWidth < 1180) S.insp.open = false;
+  if (overlayCase.matches) S.insp.open = false;
   buildOps();
   try {
     S.loading = true;
     const [st, evs, convs] = await Promise.all([api("/api/state"), api("/api/events/poll?after=0"), api("/api/conversations")]);
     applyState(st); S.convs = convs.conversations;
+    playbookShortcuts(st.playbooks || []);
     S.loading = false;
     replay(evs);
     for (const ev of S.buffer.splice(0)) onEvent(ev);

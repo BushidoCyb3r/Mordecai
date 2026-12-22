@@ -368,7 +368,7 @@ def test_keyboard_walkthrough_and_rendered_audit(tmp_path, monkeypatch):
         chrome.key("Enter", "Enter", 13, text="\r")
         assert chrome.wait("document.activeElement && document.activeElement.id === 'composer'")
         stops, seen = [], set()
-        for _ in range(120):
+        for _ in range(260):  # each of the 110 replies now has both a citation and a Copy button
             chrome.tab()
             f = chrome.js("__a11y.focused()")
             stops.append(f)

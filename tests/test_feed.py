@@ -128,3 +128,45 @@ def test_an_older_state_does_not_hide_a_waiting_approval(tmp_path, monkeypatch):
         assert "No longer pending" not in c.js("S.ui.feed.textContent")
         c.js("decide([...S.pending.keys()][0], false, 'no').then(() => true)")
         c.wait("!S.pending.size && !S.running")
+
+
+@pytest.mark.skipif(CHROME is None, reason="no Chrome/Chromium on this host")
+def test_conversation_start_drawers_and_time_chart(tmp_path, monkeypatch):
+    from mordecai import agent as agent_mod
+    from mordecai.config import load_config
+    from mordecai.web.app import Dashboard
+
+    table = "| Time (UTC) | Failures |\n| --- | --- |\n| 08:00 | 0 |\n| 08:01 | 3 |\n| 08:02 | 7 |\n| 08:03 | 1 |"
+    fake = ScriptedBackend({"lead": [(table, [])]})
+    monkeypatch.setattr(agent_mod, "make_backend", lambda profile: fake)
+    with Served(Dashboard(load_config(write_config(tmp_path)), "FEED-3", token="test-token"), tmp_path) as c:
+        c.wait("S.connected && document.querySelector('.hero').offsetWidth")
+        assert c.js("S.ui.shortcuts.children.length") == 4
+        c.js("document.querySelector('.collapse').click()")
+        assert c.js("!$('side').offsetWidth && document.activeElement.matches('.menu-btn')")
+        c.js("document.activeElement.click()")
+        assert c.js("!!$('side').offsetWidth")
+        for width in [320, 390, 768]:
+            c.send("Emulation.setDeviceMetricsOverride", {"width": width, "height": 760, "deviceScaleFactor": 1, "mobile": True})
+            c.wait("narrow.matches && !$('side').offsetWidth")
+            assert c.js("document.body.scrollWidth <= innerWidth && S.ui.shortcuts.scrollWidth <= S.ui.shortcuts.clientWidth")
+            assert not any(c.js("__a11y.audit()").values())
+        c.js("document.querySelector('.menu-btn').click()")
+        assert c.js("$('main').inert && $('side').contains(document.activeElement)")
+        c.key("Escape", "Escape", 27)
+        assert c.wait("!$('main').inert && document.activeElement.matches('.menu-btn')")
+        c.js("S.ui.inspBtn.click()")
+        assert c.js("$('main').inert && $('insp').contains(document.activeElement)")
+        c.key("Escape", "Escape", 27)
+        assert c.wait("!$('main').inert && document.activeElement === S.ui.inspBtn")
+        c.js("S.ui.shortcuts.children[1].click()")
+        assert c.js("S.playbook === 'hunt' && document.activeElement === S.ui.input && !S.sent && !S.turns.length")
+        c.js("setPlaybook(''); S.ui.input.value = 'Count failures'; S.ui.sendBtn.click()")
+        c.wait("!!document.querySelector('.answer .time-chart')")
+        assert c.js("!document.querySelector('.hero').offsetWidth && document.querySelector('.peak').title === '08:02 · 7'")
+        assert c.js("document.querySelector('.time-chart summary').click(); document.querySelector('.time-chart table').rows.length") == 5
+        assert c.js("""['08:07', '25:00', '08:00'].every(t => {
+          const table = document.querySelector('.time-chart table').cloneNode(true);
+          table.rows[2].cells[0].textContent = t;
+          return !timeChart(table);
+        })""")
