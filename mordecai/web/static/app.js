@@ -538,7 +538,7 @@ function buildOps() {
     el("div", { class: "composer-bar" }, ui.pbBtn, ui.modelBtn, ui.sendBtn));
   ui.status = el("div", { class: "statusbar" });
   ui.shortcuts = el("div", { class: "pb-grid" });
-  const hero = el("div", { class: "hero" }, el("div", { class: "art" }, wave(), logo(91)), el("h2", { text: "What should we investigate?" }));
+  const hero = el("div", { class: "hero" }, el("div", { class: "art" }, logo(91)), el("h2", { text: "What should we investigate?" }));
   const dock = el("div", { class: "dock" }, el("div", { class: "dock-inner" }, hero, ui.subframe, form, ui.shortcuts));
   v.append(top, ui.resume, ui.banner, ui.feedScroll, dock, ui.status);
   $("main").insertBefore(sidebarButton(), $("view-page"));
@@ -829,24 +829,6 @@ function showEarlier(n) {
   S.feedStart = from;
   syncMore();
   sc.scrollTop += sc.scrollHeight - before; // keep what you were reading where it was
-}
-function wave() {
-  const svg = svgEl("svg", { viewBox: "0 0 800 170", preserveAspectRatio: "none", "aria-hidden": "true" });
-  const gradient = svgEl("linearGradient", { id: "signal" });
-  for (const [offset, opacity] of [[0, 0], [.29, 1], [.5, 0], [.72, 1], [1, 0]]) {
-    gradient.append(svgEl("stop", { offset, "stop-color": "#ff414b", "stop-opacity": opacity }));
-  }
-  svg.append(gradient);
-  for (let i = 0; i < 32; i++) {
-    const t = i / 31;
-    svg.append(svgEl("path", { fill: "none", stroke: "url(#signal)", "stroke-width": .85, opacity: .13 + .43 * (1 - t) ** 3,
-      d: `M0 ${81 + 38*t} C110 ${61 + 116*t} 130 ${153 - 147*t} 232 ${87 - 22*t} S318 ${121 + 22*t} 400 89 S489 ${10 + 162*t} 568 ${80 + 20*t} S696 ${59 - 72*t} 800 ${97 + 12*t}` }));
-  }
-  for (let i = 1; i <= 60; i++) {
-    const x = 400 + 290 * Math.sin(i * 17);
-    if (Math.abs(x - 400) > 52) svg.append(svgEl("circle", { cx: x, cy: 85 + 49 * Math.cos(i * 13), r: .6 + (i % 4) * .2, fill: "#ff5156", opacity: .52 }));
-  }
-  return svg;
 }
 function playbookShortcuts(playbooks) {
   const picks = [["triage", "alert", "Triage alerts"], ["hunt", "target", "Hunt threats"],

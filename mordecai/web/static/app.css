@@ -287,9 +287,8 @@ button.step:hover { background: var(--hover); }
 #view-ops:has(.feed:empty) .dock { flex: 1; display: flex; max-height: none; padding-block: 16px; }
 #view-ops:has(.feed:empty) .dock-inner { margin: auto; padding-bottom: 7vh; }
 #view-ops:has(.feed:empty) .hero { display: block; text-align: center; }
-.art { display: grid; place-items: center; height: 126px; position: relative; background: radial-gradient(ellipse 36% 49%, rgba(255,37,55,.17), transparent); }
-.art svg { position: absolute; width: 100%; height: 175px; pointer-events: none; }
-.art img { position: relative; filter: drop-shadow(0 0 22px rgba(224,36,44,.15)); }
+.art { display: grid; place-items: center; height: 126px; background: radial-gradient(ellipse 36% 49%, rgba(255,37,55,.17), transparent); }
+.art img { filter: drop-shadow(0 0 22px rgba(224,36,44,.15)); }
 .hero h2 { margin: 8px 0 24px; font-size: clamp(30px, 3vw, 40px); letter-spacing: -.048em; font-weight: 550; line-height: 1.18; }
 #view-ops:has(.feed:empty) .pb-grid { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 14px; }
 .pb-card { border-color: var(--line); border-radius: 24px; background: transparent; height: 42px; padding: 0 16px; color: var(--text-2); font-size: 14px; gap: 9px; }
@@ -495,7 +494,6 @@ table.list tbody tr:hover td { background: var(--hover); }
   .dock { padding: 4px 15px; }
   .art { height: 105px; }
   .art img { width: 80px; height: 80px; }
-  .art svg { height: 138px; }
   .hero h2 { font-size: clamp(23px, 6.8vw, 31px); margin: 5px 0 18px; }
   #view-ops:has(.feed:empty) .pb-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin: 9px auto 0; }
   .pb-card { justify-content: flex-start; height: 44px; border-radius: 14px; padding: 0 clamp(5px, 3vw, 15px); gap: 6px; font-size: clamp(12px, 3.4vw, 13px); }
@@ -514,7 +512,6 @@ table.list tbody tr:hover td { background: var(--hover); }
 @media (max-height: 640px) {
   .art { height: 72px; }
   .art img { width: 60px; height: 60px; }
-  .art svg { height: 92px; }
   .hero h2 { margin-top: 0; }
   .brand { height: 48px; }
   .side-nav { max-height: 32dvh; }
