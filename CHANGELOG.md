@@ -15,6 +15,13 @@ page show the build that is running.
 - Filtered Velociraptor results say when only the first rows were searched.
 - Hashing large evidence no longer freezes the dashboard, and a program's huge output no longer fills the memory.
 - A vulnerability scan that times out keeps what it found until then.
+- `vuln_run` finds the real host in addresses written with a user name (`http://10.0.0.5:80@other.example/`) or without
+  `http://` (`other.example/path`), and refuses curl's changing options when they are joined (`-sXDELETE`, `-dx=1`).
+- A scanned range that contains a protected asset is marked PROTECTED ASSET and always needs approval.
+- Only a person's denial is learned. A timeout or an automatic denial is recorded as decided by nobody.
+- Each denial keeps its own reason per action and target, and changing a finding's verdict retires what the earlier
+  verdict taught.
+- The training export rates each conversation by its own rating, not by the last rating of the session.
 
 ## [0.6.0] - 2026-12-22
 

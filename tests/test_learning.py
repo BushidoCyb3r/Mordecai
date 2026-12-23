@@ -6,6 +6,7 @@ verdicts, ratings, answers and edits feed it."""
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import time
 from pathlib import Path
@@ -512,3 +513,38 @@ def test_learned_memories_hold_the_analysts_words_not_the_agents_text(tmp_path, 
     fb = [x for x in h.memory.list(kind="feedback") if "quarantine_host" in x["title"]][-1]
     assert fb["status"] == "approved" and "client_id=C.1111111111111111" in fb["content"] and plant not in fb["content"]
     assert "not during the exercise" in fb["content"] and "1 free-text argument(s) left out" in fb["content"]
+
+
+def test_denials_keep_their_reasons_and_a_changed_verdict_retires_the_old_lesson(tmp_path, monkeypatch):
+    h, _ = harness(tmp_path, monkeypatch, {"lead": []})
+    for host, why in (("ws01", "in use"), ("ws02", "is the honeypot")):
+        h.executor.denials.append({"agent": "a", "tool": "edr__isolate", "args": {"host": host}, "reason": f"analyst DENIED: {why}"})
+    h._learn_denials()
+    fb = " ".join(m["content"] for m in h.memory.list("approved", "feedback"))
+    assert "in use" in fb and "is the honeypot" in fb
+
+    h.case.add_finding("Beacon", "high", "d")
+    h.case.add_finding("Other", "high", "d")
+    titles = lambda: sorted(m["title"] for k in ("ttp", "false_positive") for m in h.memory.list("approved", k))  # noqa: E731
+    h.set_verdict("FIN-0002", "benign")
+    h.set_verdict("FIN-0001", "benign")
+    assert titles() == ["Benign: Beacon", "Benign: Other"]
+    h.set_verdict("FIN-0001", "tp")
+    assert titles() == ["Benign: Other", "Confirmed: Beacon"]
+    h.set_verdict("FIN-0001", "inconclusive")
+    assert titles() == ["Benign: Other"]
+
+
+def test_training_export_uses_the_rating_of_each_conversation(tmp_path):
+    from mordecai.memory import export_training
+    case = tmp_path / "C1"
+    for conv in ("good", "bad", "unrated"):
+        (case / "transcripts" / conv).mkdir(parents=True)
+        (case / "transcripts" / conv / "s1__lead__1.json").write_text(json.dumps({"agent": conv, "messages": []}))
+    (case / "transcripts" / "old").mkdir()
+    (case / "transcripts" / "old" / "s0__lead__1.json").write_text(json.dumps({"agent": "old", "messages": []}))
+    (case / "case.json").write_text(json.dumps({"id": "C1", "ratings": [
+        {"run": "s0", "rating": 4}, {"run": "s1", "rating": 5, "conversation": "good"}, {"run": "s1", "rating": 1, "conversation": "bad"}]}))
+    assert export_training(tmp_path, tmp_path / "o.jsonl", 4) == 2
+    got = {(m := json.loads(x)["meta"])["agent"]: m["rating"] for x in (tmp_path / "o.jsonl").read_text().splitlines()}
+    assert got == {"good": 5, "old": 4}

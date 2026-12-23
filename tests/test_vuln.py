@@ -163,6 +163,7 @@ def test_check_refuses(kit):
     assert vt.check("nmap", ["-sT", "10.0.0.0/26"], ["10.0.0.0/26"]) == []          # a subnet inside the scope
     assert vt.check("curl", ["-sk", "https://web.lab:8443/login"], ["web.lab"]) == []  # hostname -> in-scope address
     assert vt.check("nmap", ["-sT", "10.0.0.5"], ["10.0.0.0/24"]) == []           # host inside a listed CIDR
+    assert vt.check("curl", ["-sSILk", "-o", "data.txt", "-D", "head.txt", "10.0.0.5:8080/a/b?c=d"], ["10.0.0.5"]) == []
     cases = {
         ("hydra", ("-l", "admin", "10.0.0.5"), ("10.0.0.5",)): "allowlist",
         ("nmap", ("10.0.1.5",), ("10.0.1.5",)): "outside the authorized scope",
@@ -179,6 +180,14 @@ def test_check_refuses(kit):
         ("curl", ("-X", "POST", "http://10.0.0.5/"), ("10.0.0.5",)): "refused option",
         ("curl", ("-T", "f", "http://10.0.0.5/"), ("10.0.0.5",)): "refused option",
         ("curl", ("-o", "/etc/cron.d/x", "http://10.0.0.5/"), ("10.0.0.5",)): "path",
+        ("curl", ("-sXDELETE", "http://10.0.0.5/"), ("10.0.0.5",)): "refused option",
+        ("curl", ("-dx=1", "http://10.0.0.5/"), ("10.0.0.5",)): "refused option",
+        ("curl", ("-skFa=b", "http://10.0.0.5/"), ("10.0.0.5",)): "refused option",
+        ("curl", ("http://10.0.0.5:80@evil.example/",), ("10.0.0.5",)): "without a user name",
+        ("curl", ("http://10.0.0.5\\@evil.example/",), ("10.0.0.5",)): "without a user name",
+        ("curl", ("10.0.0.5:80@evil.example",), ("10.0.0.5",)): "not in targets",
+        ("curl", ("evil.example/x",), ("10.0.0.5",)): "not in targets",
+        ("curl", ("203.0.113.9:80/x?y",), ("10.0.0.5",)): "not in targets",
         ("nmap", ("-oX", "/usr/share/x.xml", "10.0.0.5"), ("10.0.0.5",)): "path",
         ("nmap", ("--script", "/tmp/evil.nse", "10.0.0.5"), ("10.0.0.5",)): "path",
         ("nmap", ("http://10.0.0.5",), ("http://10.0.0.5",)): "no URLs",
