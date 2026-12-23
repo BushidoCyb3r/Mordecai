@@ -115,3 +115,50 @@ def test_local_run_never_executes_files_from_evidence_or_vault(monkeypatch, tmp_
     f = Forensics({"allowed_binaries": ["fls"]}, [ev], Case(tmp_path / "cases", "VAULT-1"))
     out = asyncio.run(f.run("fls", ["-h"]))
     assert out.startswith("ERROR: refusing to execute") and not marker.exists()
+
+
+def test_an_interrupted_download_is_never_taken_for_the_evidence(monkeypatch, tmp_path):
+    v = mod(monkeypatch, tmp_path)
+    query, calls = v._query, []
+
+    def dropping(stub, vql, params, max_rows):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("Velociraptor API UNAVAILABLE: connection lost")
+        return query(stub, vql, params, max_rows)
+    monkeypatch.setattr(v, "CHUNK", 8)
+    monkeypatch.setattr(v, "_query", dropping)
+    with pytest.raises(Exception, match="connection lost"):
+        v.download_flow_uploads(CID, FID)
+    flow = (tmp_path / "evidence" / "vault" / "velociraptor" / CID / FID)
+    assert [p.suffix for p in flow.rglob("*") if p.is_file()] == [".part"]
+    out = json.loads(v.download_flow_uploads(CID, FID))["files"]  # the retry gets every file whole
+    assert all(f["size_verified"] and "error" not in f for f in out)
+    assert not list(flow.rglob("*.part"))
+
+
+def test_a_short_download_or_stored_copy_is_reported(monkeypatch, tmp_path):
+    v = mod(monkeypatch, tmp_path)
+    rows = v._vql("")
+    monkeypatch.setattr(v, "_vql", lambda *a, **k: [{**rows[4], "file_size": 99}])
+    f = json.loads(v.download_flow_uploads(CID, FID))["files"][0]
+    assert "INCOMPLETE" in f["error"] and f["local_path"].endswith(".part") and not f["size_verified"]
+    # a sparse file: fewer bytes are uploaded than its size on the endpoint, and that is complete
+    n = len(FILES["/home/bob/notes.txt"])
+    monkeypatch.setattr(v, "_vql", lambda *a, **k: [{**rows[4], "file_size": 99, "uploaded_size": n}])
+    f = json.loads(v.download_flow_uploads(CID, FID))["files"][0]
+    assert f["size_verified"] and f["local_path"].endswith("notes.txt")
+    # a partial copy an earlier version left in the vault
+    monkeypatch.setattr(v, "_vql", lambda *a, **k: [{**rows[4], "file_size": 99}])
+    f = json.loads(v.download_flow_uploads(CID, FID))["files"][0]
+    assert f["already_in_vault"] and "INCOMPLETE" in f["error"]
+
+
+def test_a_filter_says_when_not_every_row_was_searched(monkeypatch, tmp_path):
+    v = mod(monkeypatch, tmp_path)
+    monkeypatch.setattr(v, "_vql", lambda q, params=None, max_rows=1000: [{"Name": "x"}] * max_rows)
+    out = json.loads(v.flow_results(CID, FID, "Windows.System.Pslist", where_regex="evil"))
+    assert out["matched"] == 0 and "20,000 rows" in out["incomplete"]
+    monkeypatch.setattr(v, "_vql", lambda q, params=None, max_rows=1000: [{"Name": "evil"}])
+    out = json.loads(v.hunt_results("H.ABC", "Windows.System.Pslist", where_regex="evil"))
+    assert out["matched"] == 1 and "incomplete" not in out

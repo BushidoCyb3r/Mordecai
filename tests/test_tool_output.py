@@ -100,3 +100,91 @@ def test_a_local_forensic_tool_says_when_its_output_was_cut(tmp_path, monkeypatc
     assert cut.startswith("a" * 1000) and "[OUTPUT CUT: only the first 1,000 of 5,001 bytes" in cut
     whole = asyncio.run(fx._run([sys.executable, "-c", "print('b' * 10)"]))
     assert whole == "b" * 10 + "\n"
+
+
+def _forensics(tmp_path):
+    from mordecai.case import Case
+    from mordecai.tools import forensics
+    return forensics.Forensics({}, [tmp_path], Case(tmp_path / "cases", "OUT-2"))
+
+
+def _program(tmp_path, body: str) -> str:
+    import sys
+    f = tmp_path / "prog"
+    f.write_text(f"#!{sys.executable}\n{body}")
+    f.chmod(0o755)
+    return str(f)
+
+
+def test_a_search_covers_the_whole_output(tmp_path, monkeypatch):
+    """A match past MAX_CAPTURE was once dropped together with the notice that the output was cut."""
+    from mordecai.tools import forensics
+    monkeypatch.setattr(forensics, "MAX_CAPTURE", 1000)
+    monkeypatch.setattr(forensics, "BATCH", 5000)  # lines cross batch borders
+    fx = _forensics(tmp_path)
+    prog = _program(tmp_path, "for i in range(20000): print('filler', i)\nprint('evil-c2.example.com')")
+    monkeypatch.setattr(fx, "_which", lambda key: prog)
+    (tmp_path / "s").write_bytes(b"x")
+    s = str(tmp_path / "s")
+    assert asyncio.run(fx.strings(s, grep="evil-c2")) == "evil-c2.example.com"
+    assert asyncio.run(fx.strings(s, grep="^filler 1999[89]$")) == "filler 19998\nfiller 19999"
+    assert "no matches in the whole input" in asyncio.run(fx.strings(s, grep="absent"))
+    some = asyncio.run(fx.strings(s, max_lines=2))
+    assert some.startswith("filler 0\nfiller 1\n... more lines") and "filler 2" not in some
+
+
+def test_a_search_that_fails_or_times_out_says_so(tmp_path, monkeypatch):
+    fx = _forensics(tmp_path)
+    (tmp_path / "s").write_bytes(b"x")
+    prog = _program(tmp_path, "import sys\nprint('one', flush=True)\nsys.exit('bad file')")
+    monkeypatch.setattr(fx, "_which", lambda key: prog)
+    out = asyncio.run(fx.strings(str(tmp_path / "s")))
+    assert out.startswith("one\n[exit code 1]") and "bad file" in out
+    _program(tmp_path, "import time\nprint('one', flush=True)\ntime.sleep(60)")
+    fx.timeout = 1
+    assert "only part of the input was searched" in asyncio.run(fx.strings(str(tmp_path / "s")))
+
+
+def test_tshark_limits_the_matches_not_the_packets_read(tmp_path):
+    import shutil
+    import struct
+
+    import pytest
+    if not shutil.which("tshark"):
+        pytest.skip("tshark is not installed")
+    cap = tmp_path / "a.pcap"
+    with open(cap, "wb") as fh:
+        fh.write(struct.pack("<IHHiIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1))
+        for i in range(1000):
+            dst = 9 if i >= 900 else 2
+            pkt = (b"\0" * 12 + b"\x08\0" + struct.pack("!BBHHHBBH4s4s", 0x45, 0, 28, 0, 0, 64, 17, 0, bytes([10, 0, 0, 1]),
+                                                       bytes([10, 0, 0, dst])) + struct.pack("!HHHH", 1000, 2000, 8, 0))
+            fh.write(struct.pack("<IIII", i, 0, len(pkt), len(pkt)) + pkt)
+    fx = _forensics(tmp_path)
+    out = asyncio.run(fx.tshark(str(cap), "ip.dst==10.0.0.9", ["frame.number"], max_packets=3))
+    assert out.startswith("frame.number\n901\n902\n903\n... more lines")
+
+
+def test_hashing_evidence_does_not_stop_the_event_loop(tmp_path, monkeypatch):
+    import threading
+
+    from mordecai import case as case_mod
+    from mordecai.tools import forensics
+    fx = _forensics(tmp_path)
+    (tmp_path / "img").write_bytes(b"x")
+    real, on = case_mod.sha256_file, []
+
+    def spy(p):
+        on.append(threading.current_thread() is threading.main_thread())
+        return real(p)
+    monkeypatch.setattr(case_mod, "sha256_file", spy)
+    monkeypatch.setattr(forensics, "sha256_file", spy)
+    tools = {t.name: t.handler for t in fx.case.tools()}
+
+    async def go():
+        await fx.file_info(str(tmp_path / "img"))
+        assert "registered EVI-0001" in await tools["case_register_evidence"](path=str(tmp_path / "img"), description="d")
+        assert json.loads(await tools["case_verify_evidence"]())["match"] == 1
+    asyncio.run(go())
+    assert on == [False, False, False]
+    assert [c["action"] for c in fx.case.data["evidence"][0]["custody"]] == ["registered", "verified: match"]

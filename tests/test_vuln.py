@@ -140,7 +140,7 @@ def kit(tmp_path, monkeypatch):
     bin_dir.mkdir()
     for name in ("nmap", "curl", "searchsploit", "slowtool"):
         f = bin_dir / name
-        f.write_text("#!/bin/sh\n" + ("sleep 30\n" if name == "slowtool" else "")
+        f.write_text("#!/bin/sh\n" + ("echo early result\nsleep 30\n" if name == "slowtool" else "")
                      + "echo \"ran $0 $*\"\necho \"SECRET=${MORDECAI_T_SECRET:-unset}\"\n")
         f.chmod(f.stat().st_mode | stat.S_IEXEC)
     (bin_dir / "hydra").write_text("#!/bin/sh\necho no\n")
@@ -206,7 +206,7 @@ def test_run_timeout_kills_the_tool(kit):
     vt, _, _ = kit
     vt.timeout_s = 1
     out = asyncio.run(vt.run("slowtool", ["10.0.0.5"], ["10.0.0.5"], timeout_s=1))
-    assert "TIMED OUT" in out
+    assert "TIMED OUT" in out and "early result" in out  # what it found before the limit is kept
 
 
 NMAP_XML = """<?xml version="1.0"?><nmaprun scanner="nmap" args="nmap -sV 10.0.0.5" version="7.95">

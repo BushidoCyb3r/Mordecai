@@ -1178,8 +1178,9 @@ targeted.
   The owning account can change those modes; they are not filesystem immutability.
 - **Defanging:** executables and scripts, detected by content (PE, ELF, Mach-O, `#!`) and by risky
   extensions, get a `.quarantined` suffix to reduce accidental launching. `MANIFEST.jsonl` records each
-  file's endpoint path, stored name and calculated SHA-256. Review `size_verified`; a size mismatch is
-  reported rather than automatically rejected, and the hash is not compared with an independent source hash.
+  file's endpoint path, stored name and calculated SHA-256. A file whose size is
+  wrong keeps a `.part` suffix and is reported as incomplete; the next download replaces it. The hash is not
+  compared with an independent source hash.
 - **Execution guard:** `local_run` refuses an executable located inside evidence roots or the case folder.
   Installed analysis programs still run on the host; review plugin and command arguments.
 - **Argument paths:** every path in a `local_run` argument (absolute, relative to the case artifacts folder, or

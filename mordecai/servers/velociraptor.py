@@ -138,6 +138,14 @@ def _filtered(rows: list[dict[str, Any]], where_regex: str) -> list[dict[str, An
     return [rows[i] for i in saferx.matching(where_regex, [json.dumps(r, default=str) for r in rows])]
 
 
+def _matched(rows: list[dict[str, Any]], where_regex: str, limit: int, searched: int) -> str:
+    """The rows matching the regex, saying so when the read stopped at its limit and rows after it were not searched."""
+    hits = _filtered(rows, where_regex)
+    note = {"incomplete": f"only the first {searched:,} rows were searched and there may be more, so this count is partial "
+                          "and no match proves nothing: narrow the collection, or read it without where_regex"}
+    return dumps({"matched": len(hits), **(note if len(rows) >= searched else {}), "rows": hits[:limit]})
+
+
 def _flow_logs(client_id: str, flow_id: str, limit: int = 20) -> list[str]:
     rows = _vql("SELECT level, message FROM flow_logs(client_id=CaClient, flow_id=CaFlow)",
                 {"CaClient": client_id, "CaFlow": flow_id}, 2000)
@@ -279,8 +287,7 @@ def flow_results(client_id: str, flow_id: str, artifact: str, limit: int = 200, 
               "CaArt": _check(_ART_RE, artifact, "artifact")}
     if not where_regex:
         return dumps(_vql(q + f" LIMIT {min(int(limit), 2000)}", params, min(int(limit), 2000)))
-    rows = _filtered(_vql(q, params, 20000), where_regex)
-    return dumps({"matched": len(rows), "rows": rows[: min(int(limit), 2000)]})
+    return _matched(_vql(q, params, 20000), where_regex, min(int(limit), 2000), 20000)
 
 
 @tool(READ)
@@ -301,7 +308,7 @@ def download_flow_uploads(client_id: str, flow_id: str, path_regex: str = "", ma
     cid, fid = _check(_CLIENT_RE, client_id, "client_id"), _check(_FLOW_RE, flow_id, "flow_id")
     if not DOWNLOAD_DIR:
         raise RuntimeError("VELO_DOWNLOAD_DIR is not configured for the velociraptor connector")
-    ups = _vql("SELECT Upload.Path AS client_path, file_size, vfs_path, _client_components AS cc "
+    ups = _vql("SELECT Upload.Path AS client_path, file_size, uploaded_size, vfs_path, _client_components AS cc "
                "FROM uploads(client_id=CaClient, flow_id=CaFlow)", {"CaClient": cid, "CaFlow": fid})
     if path_regex:
         ups = [ups[i] for i in saferx.matching(path_regex, [str(u.get("client_path") or "") for u in ups])]
@@ -319,11 +326,17 @@ def download_flow_uploads(client_id: str, flow_id: str, path_regex: str = "", ma
             parts = [re.sub(r"[^A-Za-z0-9._ -]", "_", c) for c in (u.get("cc") or [Path(u["client_path"]).name])
                      if c not in ("", ".", "..")]
             dest = flow_dir / Path(*parts)
+            sizes = {int(u.get("file_size") or 0), int(u.get("uploaded_size") or u.get("file_size") or 0)}  # sparse files
             if (existing := vault.stored_copy(dest)) is not None:
-                out.append({"client_path": u["client_path"], "local_path": str(existing), "already_in_vault": True})
+                have = existing.stat().st_size
+                out.append({"client_path": u["client_path"], "local_path": str(existing), "already_in_vault": True,
+                            **({} if have in sizes else {"error": f"INCOMPLETE: the stored copy has {have} bytes, expected "
+                               f"{max(sizes)}. Do not analyze it: ask the analyst to move it out of the vault, then download again"})})
                 continue
+            part = dest.with_name(dest.name + ".part")  # gets its real name only when it is complete
+            part.unlink(missing_ok=True)
             sha, md5, off = hashlib.sha256(), hashlib.md5(usedforsecurity=False), 0  # md5: Velociraptor's id; FIPS-safe
-            with vault.open_new(dest) as fh:
+            with vault.open_new(part) as fh:
                 while True:
                     rows, logs = _query(stub, "SELECT base64encode(string=read_file(accessor='fs', filename=CaPath, "
                                               "offset=int(int=CaOff), length=int(int=CaLen))) AS b FROM scope()",
@@ -341,11 +354,16 @@ def download_flow_uploads(client_id: str, flow_id: str, path_regex: str = "", ma
                     if len(data) < CHUNK:
                         break
             expected = int(u.get("file_size") or 0)
-            stored = vault.seal_file(dest)
+            if off in sizes:
+                os.replace(part, dest)
+                stored = vault.seal_file(dest)
+            else:
+                stored = part
             entry = {"client_path": u["client_path"], "local_path": str(stored), "bytes": off,
-                     "size_verified": off == expected, "expected_bytes": expected,
+                     "size_verified": off in sizes, "expected_bytes": expected,
                      "sha256": sha.hexdigest(), "md5": md5.hexdigest(),
-                     "executable_quarantined": stored.name.endswith(vault.QUARANTINE_SUFFIX)}
+                     "executable_quarantined": stored.name.endswith(vault.QUARANTINE_SUFFIX),
+                     **({} if off in sizes else {"error": "INCOMPLETE: do not analyze this file; download again"})}
             vault.record(root, {"client_id": cid, "flow_id": fid, **entry})
             out.append(entry)
     return dumps({"client_id": cid, "flow_id": fid, "vault": str(flow_dir), "files": out,
@@ -426,8 +444,7 @@ def hunt_results(hunt_id: str, artifact: str, limit: int = 500, where_regex: str
     q = "SELECT * FROM hunt_results(hunt_id=CaHunt, artifact=CaArt)"
     if not where_regex:
         return dumps(_vql(q + " LIMIT " + str(min(int(limit), 5000)), params, min(int(limit), 5000)))
-    rows = _filtered(_vql(q, params, 50000), where_regex)
-    return dumps({"matched": len(rows), "rows": rows[: min(int(limit), 5000)]})
+    return _matched(_vql(q, params, 50000), where_regex, min(int(limit), 5000), 50000)
 
 
 # ---------------------------------------------------------------------------

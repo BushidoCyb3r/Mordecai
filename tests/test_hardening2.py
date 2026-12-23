@@ -223,10 +223,10 @@ def test_connector_and_forensic_filters_use_the_time_limit(tmp_path, monkeypatch
     sample.write_bytes(b"x")
     fx = Forensics({}, [tmp_path / "ev"], Case(tmp_path / "cases", "RX-1"))
 
-    async def fake_run(argv, timeout=None, cwd=None):
-        return "1 svchost.exe\n2 " + SLOW_LINE + "\n3 EVIL.exe"
-    monkeypatch.setattr(fx, "_run", fake_run)
-    monkeypatch.setattr(fx, "_which", lambda key: key)
+    prog = tmp_path / "strings"
+    prog.write_text(f"#!/bin/sh\nprintf '%s\\n' '1 svchost.exe' '2 {SLOW_LINE}' '3 EVIL.exe'\n")
+    prog.chmod(0o755)
+    monkeypatch.setattr(fx, "_which", lambda key: str(prog))
     assert asyncio.run(fx.strings(str(sample), grep="exe$")) == "1 svchost.exe\n3 EVIL.exe"
     areal = saferx.amatching
     monkeypatch.setattr(saferx, "amatching", lambda p, items, **k: areal(p, items, **{**k, "timeout": 1}))
