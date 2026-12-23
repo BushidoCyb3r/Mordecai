@@ -37,6 +37,7 @@ from __future__ import annotations
 import asyncio
 import fnmatch
 import ipaddress
+import re
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -328,6 +329,7 @@ class PolicyGate:
         return names
 
     def _protected(self, names: dict[str, list[str]]) -> list[str]:
+        """Targets that are, or hold, a protected asset."""
         return [t for t, ns in names.items() if any(_matches_target(n, self.protected_assets) or _overlaps(n, self.protected_assets) for n in ns)]
 
     async def _decide(self, tool, arguments, rationale, agent, tier, why, ask_in_observe: bool = False,
@@ -359,7 +361,11 @@ class PolicyGate:
                     return Decision("deny", False, f"denied: target(s) outside authorized scope ({detail})", why)
                 if any(len(ns) > 1 for ns in names.values()):
                     why = f"{why}; in scope as {[ns for ns in names.values()]}"
-            if protected := self._protected(names):
+            protected = self._protected(names)
+            if self.protected_assets and self.target_resolver:  # it may be one: nobody can tell while the lookup fails
+                protected += [f"{t} (name lookup failed: may be protected)" for t, ns in names.items()
+                              if ns == [t] and t not in protected and re.fullmatch(r"C\.[0-9a-f]{16}", t)]
+            if protected:
                 tier, why = "approve", f"{why}; PROTECTED ASSET {protected}"
         elif tier == "auto" and self.protected_assets and not reads_only:
             # a rule may have made an active tool auto: a protected asset still needs the analyst

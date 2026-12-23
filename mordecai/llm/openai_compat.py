@@ -25,6 +25,14 @@ from .base import DeltaFn, LLMResponse, ToolCall, ToolCallTextFilter, ToolSpec, 
 
 _RETRY_ERRORS = (httpx.ConnectError, httpx.ReadTimeout, httpx.RemoteProtocolError, httpx.ReadError)
 
+
+def retry_wait(r: httpx.Response, delay: float) -> float:
+    """Seconds to wait before the next try: the server's Retry-After, or `delay` when it sent none or a date."""
+    try:
+        return float(r.headers["retry-after"])
+    except (KeyError, ValueError):
+        return delay
+
 _NO_SIGNATURE = {"google": {"thought_signature": "skip_thought_signature_validator"}}
 
 
@@ -55,6 +63,7 @@ class OpenAICompatBackend:
             timeout=httpx.Timeout(profile.timeout_s, connect=30.0),
         )
         self.stream_ok = profile.stream
+        self.marks_end: bool | None = None  # does this server mark the end of a stream? (None: not known yet)
 
     async def aclose(self) -> None:
         await self.client.aclose()
@@ -73,7 +82,7 @@ class OpenAICompatBackend:
             if r.status_code in (408, 429) or r.status_code >= 500:
                 if attempt == 4:
                     r.raise_for_status()
-                await asyncio.sleep(float(r.headers.get("retry-after", delay)))
+                await asyncio.sleep(retry_wait(r, delay))
                 delay *= 2
                 continue
             if r.status_code >= 400:
@@ -86,10 +95,11 @@ class OpenAICompatBackend:
         body = {**body, "stream": True, "stream_options": {"include_usage": True}}
         filt = ToolCallTextFilter(on_delta)
         delay = 2.0
+        unmarked = False
         for attempt in range(5):
             text: list[str] = []
             calls: dict[int, dict[str, Any]] = {}
-            finish, usage, emitted = "", {}, False
+            finish, usage, emitted, done = "", {}, False, False
             try:
                 async with self.client.stream("POST", self.path, json=body) as r:
                     if r.status_code in (400, 404, 415, 422):
@@ -98,7 +108,7 @@ class OpenAICompatBackend:
                         await r.aread()
                         if attempt == 4:
                             r.raise_for_status()
-                        await asyncio.sleep(float(r.headers.get("retry-after", delay)))
+                        await asyncio.sleep(retry_wait(r, delay))
                         delay *= 2
                         continue
                     if r.status_code >= 400:
@@ -115,6 +125,7 @@ class OpenAICompatBackend:
                         saw_data = True
                         payload = line[5:].strip()
                         if payload == "[DONE]":
+                            done = True
                             break
                         try:
                             chunk = json.loads(payload)
@@ -140,6 +151,13 @@ class OpenAICompatBackend:
                                 _merge_tool_delta(calls, tc)
                             if ch.get("finish_reason"):
                                 finish = ch["finish_reason"]
+                    if done or finish:
+                        self.marks_end = True
+                    elif saw_data and self.marks_end is None and unmarked:
+                        self.marks_end = False  # twice the same: this server just does not mark the end
+                    elif saw_data and self.marks_end is not False:
+                        unmarked = True
+                        raise httpx.RemoteProtocolError("the stream ended before the reply did")
             except _RETRY_ERRORS:
                 if attempt == 4:
                     raise

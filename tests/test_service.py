@@ -624,3 +624,29 @@ def test_account_hash_is_fips_safe_and_reads_legacy_scrypt(tmp_path, monkeypatch
     with monkeypatch.context() as m:  # on a FIPS host a legacy account fails closed instead of crashing
         m.setattr(account.hashlib, "scrypt", no_scrypt)
         assert not account.verify(legacy, "analyst1", "old long passphrase")
+
+
+def test_a_failed_case_switch_keeps_the_dashboard_working(tmp_path, monkeypatch):
+    from mordecai import agent as agent_mod
+    dash, app = make(tmp_path, monkeypatch, {})
+    bad = tmp_path / "cases" / "BAD-1"
+    bad.mkdir(parents=True)
+    (bad / "case.json").write_text("{broken")
+    with TestClient(app) as c:
+        login(c)
+        first = dash.harness
+        assert c.post("/api/settings/case", json={"case": "BAD-1"}, headers=H).status_code == 400
+        assert dash.harness is first and c.get("/api/state").json()["case"]["id"] == "WEB-1"
+        # the case opens, but starting on it fails: the old case is opened again, with its connectors
+        start = agent_mod.Harness.start
+
+        async def failing(self, *a, **k):
+            await start(self, *a, **k)
+            if self.case.id == "IR-8":
+                raise ValueError("cannot start")
+        monkeypatch.setattr(agent_mod.Harness, "start", failing)
+        assert c.post("/api/settings/case", json={"case": "IR-8"}, headers=H).status_code == 400
+        st = c.get("/api/state").json()
+        assert st["case"]["id"] == "WEB-1" and st["connectors"]["velociraptor"].startswith("connected")
+        assert c.post("/api/settings/case", json={"case": "IR-9"}, headers=H).status_code == 200
+        assert dash.harness.case.id == "IR-9"

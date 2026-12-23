@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 
 from .base import DeltaFn, LLMResponse, ToolCall, ToolSpec
-from .openai_compat import _RETRY_ERRORS, OpenAICompatBackend, _StreamRefused
+from .openai_compat import _RETRY_ERRORS, OpenAICompatBackend, _StreamRefused, retry_wait
 
 
 class OpenAIResponsesBackend(OpenAICompatBackend):
@@ -52,7 +52,7 @@ class OpenAIResponsesBackend(OpenAICompatBackend):
                             raise _StreamRefused(error)
                         if attempt == 4 or not (r.status_code in (408, 429) or r.status_code >= 500):
                             raise RuntimeError(f"{self.profile.name}: HTTP {r.status_code}: {error}")
-                        await asyncio.sleep(float(r.headers.get("retry-after", delay)))
+                        await asyncio.sleep(retry_wait(r, delay))
                         delay *= 2
                         continue
                     async for line in r.aiter_lines():

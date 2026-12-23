@@ -263,15 +263,27 @@ class Dashboard:
 
     async def _switch_case(self, case_id: str, user: str) -> None:
         old = self.harness
+
+        def build(case: str) -> Harness:
+            h = Harness(self.cfg, case, old.model_name, old.policy.posture, interactive=True, on_event=self.emit)
+            h.policy.approver = self.web_approver
+            return h
+
+        new = build(case_id)  # a case that cannot be read fails here, with the old one still open
         old.audit.record("case_switch", to=case_id, by=user)
         for p in list(self.pending.values()):
             if p.get("future") and not p["future"].done():
                 p["future"].set_result((False, "the dashboard moved to another case"))
-        await old.close()
-        new = Harness(self.cfg, case_id, old.model_name, old.policy.posture, interactive=True, on_event=self.emit)
-        new.on_event = self.emit
-        new.policy.approver = self.web_approver
-        await new.start()
+        await old.close()  # before the new one starts: connector sessions must close in the reverse order they opened
+        try:
+            await new.start()
+        except Exception:
+            await new.close()
+            back = build(old.case.id)
+            await back.start(old.conversation["id"] if old.conversation else None)
+            self.harness, self.pending, self.live, self.telemetry = back, {}, {}, {}
+            self.load_history()
+            raise
         self.harness, self.pending, self.live, self.telemetry = new, {}, {}, {}
         new.audit.record("case_switch", came_from=old.case.id, by=user)
         self._remember(case=case_id)
