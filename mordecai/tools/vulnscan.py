@@ -61,9 +61,9 @@ DEFAULT_DENY: dict[str, list[str]] = {
     "testssl.sh": [r"--file[= ]"], "testssl": [r"--file[= ]"],
     "sslyze": [r"--targets_in[= ]"],
     # a short option may follow others that take no value (-sX) and carry its value itself (-XPOST, -dx=1)
-    "curl": [rf"(^|\s)((?-i:{_CURL_FLAGS}X)|--request)[= ]?(PUT|POST|DELETE|PATCH)\b",
+    "curl": [rf"(^|\s)((?-i:{_CURL_FLAGS}X)|--req\w*)[= ]?(PUT|POST|DELETE|PATCH)\b",
              rf"(^|\s)(?-i:{_CURL_FLAGS}[TdF])",
-             r"(^|\s)(--upload-file|--data\S*|--form\S*|--json)(\s|=|$)",
+             r"(^|\s)--(up|da|fo|js|conf)\S*",  # upload, data, form, json, config: older curl takes shortened names
              r"(^|\s)(?-i:-[A-Za-z]*K)"],  # -K / -sK: read options from a file (case-sensitive: -k is fine)
     "ffuf": [r"(^|\s)(-d|-X|-request)(\s|=|$)"],
     "wpscan": [r"(^|\s)(-P|--passwords|-U|--usernames)(\s|=|$)"],

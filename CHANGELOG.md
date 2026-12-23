@@ -16,12 +16,15 @@ page show the build that is running.
 - Hashing large evidence no longer freezes the dashboard, and a program's huge output no longer fills the memory.
 - A vulnerability scan that times out keeps what it found until then.
 - `vuln_run` finds the real host in addresses written with a user name (`http://10.0.0.5:80@other.example/`) or without
-  `http://` (`other.example/path`), and refuses curl's changing options when they are joined (`-sXDELETE`, `-dx=1`).
-- A scanned range that contains a protected asset is marked PROTECTED ASSET and always needs approval.
+  `http://` (`other.example/path`), and refuses curl's changing options when they are joined (`-sXDELETE`, `-dx=1`)
+  or shortened (`--upl`).
+- A scanned range that contains a protected asset is marked PROTECTED ASSET and always needs approval. While an asset is
+  protected by name (`dc01*`), every range is marked, because nothing tells which address the name has.
 - Only a person's denial is learned. A timeout or an automatic denial is recorded as decided by nobody.
-- Each denial keeps its own reason per action and target, and changing a finding's verdict retires what the earlier
+- Each denial keeps its own reason, and changing a finding's verdict retires what the earlier
   verdict taught.
-- The dashboard and the command line can work on the same case at once: neither overwrites what the other saved.
+- The dashboard and the command line can work on the same case at once: neither overwrites what the other saved,
+  and each sees the other's changes.
 - Switching to a case that cannot be opened leaves the dashboard on the current case, still working.
 - An answer cut off at the model's output limit is continued, and marked when it is still not complete. A reply whose
   connection dropped is asked for again.

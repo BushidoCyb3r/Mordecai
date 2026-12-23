@@ -51,16 +51,28 @@ class Case:
         for sub in ("transcripts", "artifacts"):
             (self.dir / sub).mkdir(parents=True, exist_ok=True)
         self.path = self.dir / "case.json"
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()  # re-entrant: `data` is read inside a change too
         # the forensic jail (evidence roots + this case's folder), set by the harness: evidence is registered only from
         # there, so an agent cannot use the register to probe other files on this machine
         self.jail: Any = None
         self._seen: tuple[int, int] | None = None  # the file this copy of the data came from
-        self.data: dict[str, Any] = {"id": case_id, "opened": _now(), "status": "open", "investigation": "", "notes": [],
+        self._data: dict[str, Any] = {"id": case_id, "opened": _now(), "status": "open", "investigation": "", "notes": [],
                                      "iocs": [], "timeline": [], "findings": [], "evidence": [], "statements": []}
         with self._locked():
             if not self.path.exists():
                 self._save()
+
+    @property
+    def data(self) -> dict[str, Any]:
+        """The case as last saved, also by another process. Change it only through change()."""
+        with self._lock:
+            self._reload()
+            return self._data
+
+    def _reload(self) -> None:
+        if (now := self._stamp()) and now != self._seen:
+            self._data = {"statements": [], **json.loads(self.path.read_text())}
+            self._seen = now
 
     @property
     def artifacts(self) -> Path:
@@ -79,21 +91,19 @@ class Case:
         with self._lock, open(self.dir / ".case.lock", "a") as fh:  # closing the file releases the lock
             if fcntl:
                 fcntl.flock(fh, fcntl.LOCK_EX)
-            if (now := self._stamp()) and now != self._seen:
-                self.data = {"statements": [], **json.loads(self.path.read_text())}
-                self._seen = now
+            self._reload()
             yield
 
     @contextmanager
     def change(self) -> Iterator[dict[str, Any]]:
         """Every change to the case goes through here: the current data, saved when the block ends."""
         with self._locked():
-            yield self.data
+            yield self._data
             self._save()
 
     def _save(self) -> None:
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, indent=2, default=str))
+        tmp.write_text(json.dumps(self._data, indent=2, default=str))
         tmp.replace(self.path)
         self._seen = self._stamp()
 
