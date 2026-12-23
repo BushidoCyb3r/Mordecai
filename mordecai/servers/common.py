@@ -79,6 +79,13 @@ def dumps(obj: Any, limit: int = 60000) -> str:
     return s if len(s) <= limit else s[:limit] + f"\n...[truncated {len(s) - limit} chars - narrow the query]"
 
 
+def batch(values: list[Any], limit: int) -> list[Any]:
+    """The values, or an error when there are more than one call handles: values left out would read as "not found"."""
+    if len(values) > limit:
+        raise ValueError(f"{len(values)} values, at most {limit} in one call: nothing was done. Send them in batches")
+    return values
+
+
 _INDEX_PART = re.compile(r"^-?[A-Za-z0-9.*:][A-Za-z0-9_.*:+-]*$")
 
 
@@ -138,6 +145,15 @@ class ESClient:
             raise RuntimeError(f"the search hit the {self.search_timeout} limit on the cluster and returned only part "
                                "of the data: narrow the time window, the index or the query (avoid leading wildcards) "
                                "and run it again")
+        shards = (res.get("_shards") or {}) if isinstance(res, dict) else {}
+        if shards.get("failed") or (isinstance(res, dict) and (res.get("is_partial") or res.get("shard_failures"))):
+            # HTTP 200 with part of the data (a shard down, or a query some indices could not parse): same rule
+            why = [((f.get("reason") or {}).get("caused_by") or f.get("reason") or {}).get("reason") or "no reason given"
+                   for f in (shards.get("failures") or res.get("shard_failures") or [{}])[:1]]
+            raise RuntimeError(f"part of the data could not be searched ({shards.get('failed') or 'some'} of "
+                               f"{shards.get('total') or 'the'} shards failed), so counts and zeros would be wrong. First "
+                               f"reason: {str(*why)[:500]}. Correct the query (quote values that contain / or :), or "
+                               "narrow the index; if a shard is down, tell the analyst")
         return res
 
     def inventory(self, pattern: str) -> list[dict[str, Any]]:
@@ -226,11 +242,16 @@ class ESClient:
         # (drop_null_columns, ES 8.13+) and again client-side for older clusters
         res = self.req("POST", "/_query", {"query": query}, params={"format": "json", "drop_null_columns": "true"})
         cols = [c["name"] for c in res.get("columns", [])]
-        rows = res.get("values", [])[: self.max_hits]
+        found = res.get("values", [])
+        rows = found[: self.max_hits]
         keep = [i for i in range(len(cols)) if any(i < len(r) and r[i] is not None for r in rows)] if rows else list(range(len(cols)))
         if len(keep) < len(cols):
             cols, rows = [cols[i] for i in keep], [[r[i] for i in keep] for r in rows]
-        return dumps({"columns": cols, "rows": rows, "returned": len(rows)})
+        out = {"columns": cols, "rows": rows, "returned": len(rows)}
+        if len(found) > len(rows):
+            out["not_shown"] = (f"{len(found) - len(rows)} of {len(found)} result rows are not shown: aggregate (STATS), SORT, "
+                                "or narrow the query before saying 'all'")
+        return dumps(out)
 
     def eql(self, index: str, query: str, start: str, end: str, size: int) -> str:
         body = {"query": query, "size": min(size or 50, self.max_hits), "filter": self.time_filter(start, end)}
@@ -265,7 +286,7 @@ class ESClient:
                       "buckets": [(b["key"], b["doc_count"]) for b in res["aggregations"]["v"]["buckets"]]})
 
     def ioc_sweep(self, index: str, values: list[str], start: str, end: str, group_field: str) -> str:
-        filters = {v: {"query_string": {"query": '"' + v.replace('"', "") + '"'}} for v in values[:100]}
+        filters = {v: {"query_string": {"query": '"' + v.replace('"', "") + '"'}} for v in batch(values, 100)}
         body = {
             "size": 0,
             "query": {"bool": {"filter": [self.time_filter(start or "now-30d", end)]}},

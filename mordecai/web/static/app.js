@@ -2035,11 +2035,12 @@ function recordBar(s) {
   const total = s.successes + s.failures;
   return el("span", { class: "bar" + (total ? "" : " none") }, el("span", { css: { width: (total ? Math.round(100 * s.successes / total) : 0) + "%" } }));
 }
+function replacedNote(r) { return r.replaced.length ? `; it replaces ${r.replaced.map((i) => "M" + i).join(", ")}` : ""; }
 function memoryReviewCard(m, page, advice = "") {
   const card = el("div", { class: "card" });
   const done = () => { renderPage(page); scheduleRefresh(); };
   const act = (a, label, cls) => el("button", { type: "button", class: "btn btn-sm " + (cls || ""), onclick: async () => {
-    try { await api("/api/memory/" + m.id, { action: a }); toast(a === "promote" ? `M${m.id} approved` : `M${m.id} rejected`); done(); } catch (e) { toast(e.message, true); } } }, label);
+    try { const r = await api("/api/memory/" + m.id, { action: a, updated: m.updated }); toast(a === "promote" ? `M${m.id} approved` + replacedNote(r) : `M${m.id} rejected`); done(); } catch (e) { toast(e.message, true); } } }, label);
   const view = () => {
     clear(card).append(
       el("div", { css: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } }, el("span", { class: "mono muted", text: `M${m.id}` }), el("strong", { text: m.title }),
@@ -2055,7 +2056,7 @@ function memoryReviewCard(m, page, advice = "") {
     const content = el("textarea", { class: "field", rows: 6, "aria-label": `Content of M${m.id}` });
     content.value = m.content;
     const save = (approve) => async () => {
-      try { await api("/api/memory/" + m.id, { action: "edit", title: title.value, content: content.value, approve }); toast(approve ? `M${m.id} corrected and approved` : `M${m.id} saved`); done(); } catch (e) { toast(e.message, true); }
+      try { const r = await api("/api/memory/" + m.id, { action: "edit", title: title.value, content: content.value, approve }); toast(approve ? `M${m.id} corrected and approved` + replacedNote(r) : `M${m.id} saved`); done(); } catch (e) { toast(e.message, true); }
     };
     clear(card).append(el("div", { css: { display: "flex", flexDirection: "column", gap: "8px" } },
       el("div", { class: "mono muted small", text: `Editing M${m.id} · ${m.kind}. The old text stays in the audit log.` }), title, content,
@@ -2165,7 +2166,8 @@ const PAGES = {
       go.addEventListener("click", async () => {
         if (!armed) { armed = true; go.textContent = "Confirm: approve them"; timer = setTimeout(() => { armed = false; go.textContent = `Approve the ${recIds.size + recVers.size} recommended`; }, 5000); return; }
         clearTimeout(timer);
-        try { const r = await api("/api/learning/approve-recommended", {}); toast(`Approved ${r.memories} memories and ${r.skills} skill versions`); renderPage("learning"); scheduleRefresh(); }
+        try { const r = await api("/api/learning/approve-recommended", { seen: Object.fromEntries(data.memories.map((m) => [m.id, m.updated])) });
+          toast(`Approved ${r.memories} memories and ${r.skills} skill versions` + (r.changed.length ? `. Changed since you opened the page, read again: ${r.changed.map((i) => "M" + i).join(", ")}` : ""), r.changed.length > 0); renderPage("learning"); scheduleRefresh(); }
         catch (e) { toast(e.message, true); }
       });
       panel.append(el("div", { class: "card", css: { display: "flex", flexDirection: "column", gap: "8px" } },
@@ -2240,7 +2242,7 @@ const PAGES = {
     const list = el("div", { css: { display: "flex", flexDirection: "column", gap: "10px" } });
     for (const m of rows) {
       const act = (a, label, cls) => el("button", { type: "button", class: "btn btn-sm " + (cls || ""), onclick: async () => {
-        try { await api("/api/memory/" + m.id, { action: a }); renderPage("memory"); scheduleRefresh(); } catch (e) { toast(e.message, true); } } }, label);
+        try { const r = await api("/api/memory/" + m.id, { action: a, updated: m.updated }); if (r.replaced.length) toast(`M${m.id} approved` + replacedNote(r)); renderPage("memory"); scheduleRefresh(); } catch (e) { toast(e.message, true); } } }, label);
       list.append(el("div", { class: "card" },
         el("div", { css: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } }, el("span", { class: "mono muted", text: `M${m.id}` }), el("strong", { text: m.title }),
           el("span", { class: "chip", css: { marginLeft: "auto" }, text: m.kind })),

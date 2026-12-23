@@ -101,8 +101,8 @@ class Memory:
         case_id = case_id or self.case_id
         with self._lock:
             rows = self.db.execute("SELECT id, status FROM memories WHERE kind=? AND lower(title)=lower(?) "
-                                   "AND status IN ('approved', 'candidate') ORDER BY status='candidate' DESC, id DESC",
-                                   (kind, title)).fetchall()
+                                   "AND (status='approved' OR (status='candidate' AND case_id=?)) "  # never another case's
+                                   "ORDER BY status='candidate' DESC, id DESC", (kind, title, case_id)).fetchall()
             # an agent's new text for approved knowledge waits for review: it never overwrites what was approved
             if status == "approved":
                 row = next((r for r in rows if r["status"] == "approved"), rows[0] if rows else None)
@@ -197,6 +197,27 @@ class Memory:
         with self._lock:
             return [dict(r) for r in self.db.execute(sql + " ORDER BY id DESC", params).fetchall()]
 
+    def approve(self, mid: int, by: str = "", seen: str | None = None) -> list[int]:
+        """The analyst approves a memory. `seen`: its `updated` value when the analyst read it; an agent may have
+        rewritten it since, and text nobody read is never approved. Approved memories with the same kind and title are
+        retired, so two versions never stand side by side; returns their ids."""
+        with self._lock:
+            m = self.db.execute("SELECT kind, title, updated FROM memories WHERE id=?", (mid,)).fetchone()
+            if not m:
+                raise ValueError(f"no memory M{mid}")
+            # the condition is in the UPDATE too: another process (dashboard, command line) may write in between
+            n = self.db.execute("UPDATE memories SET status='approved', updated=? WHERE id=? AND updated=?",
+                                (_now(), mid, m["updated"] if seen is None else seen)).rowcount
+            old = [r["id"] for r in self.db.execute("SELECT id FROM memories WHERE kind=? AND lower(title)=lower(?) AND "
+                                                    "status='approved' AND id<>?", (m["kind"], m["title"], mid))] if n else []
+            self.db.executemany("UPDATE memories SET status='retired', updated=? WHERE id=?", [(_now(), i) for i in old])
+            self.db.commit()
+        if not n:
+            raise ValueError(f"M{mid} changed after you opened it, so it was not approved: read it again first")
+        if self.audit:
+            self.audit.record("memory_status", id=mid, status="approved", by=by, **({"replaces": old} if old else {}))
+        return old
+
     def set_status(self, mid: int, status: str, by: str = "") -> bool:
         with self._lock:
             n = self.db.execute("UPDATE memories SET status=?, updated=? WHERE id=?", (status, _now(), mid)).rowcount
@@ -217,6 +238,11 @@ class Memory:
         params.append(limit)
         with self._lock:
             return [dict(r) for r in self.db.execute(sql, params).fetchall()]
+
+    def get(self, mid: int) -> dict[str, Any] | None:
+        with self._lock:
+            r = self.db.execute("SELECT * FROM memories WHERE id=?", (mid,)).fetchone()
+        return dict(r) if r else None
 
     def stats(self) -> dict[str, Any]:
         with self._lock:

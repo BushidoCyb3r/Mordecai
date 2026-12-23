@@ -210,7 +210,13 @@ def test_verdict_memory_and_tools(tmp_path, monkeypatch):
         r = c.post("/api/remember", json={"kind": "environment", "title": "DCs", "content": "10.1.1.5 and 10.1.1.6"}, headers=H)
         assert r.json()["ok"]
         cand = dash.harness.memory.add("lesson", "agent lesson", "x", source="agent")
-        assert c.post(f"/api/memory/{cand}", json={"action": "promote"}, headers=H).json()["ok"]
+        seen = next(m for m in c.get("/api/memory?status=candidate").json() if m["id"] == cand)["updated"]
+        dash.harness.memory.add("lesson", "agent lesson", "rewritten after the page was opened", source="agent")
+        for stale in ({"updated": seen}, {}):  # text the analyst has not read is never approved
+            r = c.post(f"/api/memory/{cand}", json={"action": "promote", **stale}, headers=H)
+            assert r.status_code == 400 and "read it again" in r.json()["error"]
+        seen = next(m for m in c.get("/api/memory?status=candidate").json() if m["id"] == cand)["updated"]
+        assert c.post(f"/api/memory/{cand}", json={"action": "promote", "updated": seen}, headers=H).json()["ok"]
         tools = c.get("/api/tools").json()
         assert any(t["name"] == "velociraptor__quarantine_host" and t["tier"] == "approve" for t in tools)
         assert c.post("/api/rate", json={"rating": 9}, headers=H).status_code == 400

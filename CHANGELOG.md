@@ -32,6 +32,22 @@ page show the build that is running.
   that cannot be looked up needs approval.
 - A server that answers "try again later" with a date no longer causes an error.
 - The training export rates each conversation by its own rating, not by the last rating of the session.
+- Text made to slow down credential redaction (a header followed by thousands of spaces, unfinished keys or tokens)
+  no longer freezes the dashboard.
+- A Security Onion or Elastic search that could read only part of the data (a shard down, or a query some indices cannot
+  parse) is refused with the reason. It used to answer with counts that were too low, often 0.
+- Indicator lookups (Security Onion, Elastic, Splunk, MISP, OpenCTI) and new MISP events refuse a list that is too long.
+  They used to drop the extra values without a word.
+- `local_yara_scan` runs every rule file, not only the first 500.
+- ES|QL answers and MemProcFS output say when something is not shown, and MemProcFS lists are no longer cut at 60 KB.
+- A memory that changed after the analyst opened it is not approved until it is read again. `mordecai memory promote` shows
+  the text it approves. Approving a memory retires the approved one with the same kind and title.
+- An agent's memory no longer overwrites another case's unreviewed memory with the same title.
+- In reports, `[NOW]` supports only the report's own date and a time within an hour of it, not any clock time.
+- `report_finalize` refuses a draft that still has blocking problems.
+- While the dashboard moves to another case, new messages and changes are refused, so nothing runs in the old case.
+- A server's "try again later" is followed for a minute at most.
+- The command line removes control characters from text by agents and from data, so a log line cannot drive the terminal.
 
 ## [0.6.0] - 2026-12-22
 

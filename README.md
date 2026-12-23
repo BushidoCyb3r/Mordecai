@@ -485,7 +485,8 @@ else.
 - **Ask, don't guess.** What the data can't support goes in the draft's Questions / gaps section and comes back to
   you as questions. Your answers are recorded as statements (`STA-nnnn`, quoted from your own messages) and cited.
 - **Versions and final.** Drafts are `cases/<id>/reports/report_<name>_v<N>.md`. You can edit them; the reporter
-  reads your edits and proposes lessons. `report_finalize` saves the final copy and needs your approval.
+  reads your edits and proposes lessons. `report_finalize` checks the draft again, your edits included, and
+  refuses it while a problem is left. The final copy needs your approval.
 - **Citations you can follow.** In the dashboard every citation opens the cited case data.
 - **Word.** The dashboard's **Word (.docx)** button, or `mordecai export-docx <report.md>`, writes the report as a
   Word document (standard library, no extra package). The Sources section goes with it; the internal Verification

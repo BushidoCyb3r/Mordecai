@@ -13,7 +13,7 @@ from typing import Any
 import httpx
 from mcp.server.mcpserver import MCPServer
 
-from .common import READ, dumps, env, tls_context, tls_verify, tool_factory
+from .common import READ, batch, dumps, env, tls_context, tls_verify, tool_factory
 
 mcp = MCPServer("opencti", instructions="OpenCTI threat intel: observables, indicators, actors/malware/campaigns, relationships.")
 tool = tool_factory(mcp)
@@ -117,7 +117,7 @@ def lookup_ioc(values: list[str], with_context: bool = True) -> str:
     """Look up indicators in OpenCTI: matching observables (score, labels), indicators (pattern, validity,
     kill chain) and - with_context - what they relate to (intrusion sets, malware, campaigns, ATT&CK)."""
     out: dict[str, Any] = {}
-    for v in values[:30]:
+    for v in batch(values, 30):
         obs = _edges(gql(_OBSERVABLES, {"search": v, "first": 10}).get("stixCyberObservables"))
         obs = [o for o in obs if str(o.get("observable_value", "")).lower() == v.lower()] or obs[:3]
         inds = _edges(gql(_INDICATORS, {"search": v, "first": 10}).get("indicators"))
