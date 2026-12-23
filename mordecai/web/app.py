@@ -117,9 +117,7 @@ class Dashboard:
         if self.idle_s <= 0 or self.max_s <= 0:
             raise ValueError("dashboard.session_idle_hours and session_max_hours in harness.yaml must be above 0")
         ed = ui.get("editors") or {}
-        self.editor_cfg = {"open_on_host": ed.get("open_on_host", True) is not False,
-                           "links": [k for k in (ed.get("links") or list(editors.LINKS)) if k in editors.LINKS],
-                           "vscode_remote": str(ed.get("vscode_remote") or "").strip()}
+        self.open_on_host = ed.get("open_on_host", True) is not False
 
     # ---- event bus ----------------------------------------------------------------
     def emit(self, kind: str, data: dict[str, Any]) -> None:
@@ -158,7 +156,7 @@ class Dashboard:
         off = int(d.get("offset") or 0)
         self.live[aid] = {"text": cur[:off] + str(d.get("text") or ""), "seq": self.seq}
 
-    # ---- opening hunt plans in an editor -----------------------------------------------
+    # ---- opening hunt plans in an app -----------------------------------------------
     @staticmethod
     def viewer_on_host(request: Request) -> bool:
         """True when the browser runs on this host: a loopback client, or a client connecting from the very address it
@@ -174,18 +172,14 @@ class Dashboard:
         return bool(client and (client.is_loopback or client == server))
 
     def host_open(self, request: Request) -> dict[str, Any]:
-        """Whether this viewer can have the host open a plan in an editor, and with which editors."""
-        if not self.editor_cfg["open_on_host"]:
-            return {"available": False, "why": "turned off in harness.yaml (dashboard.editors.open_on_host)", "editors": []}
+        """Whether this viewer can have the host open a plan in an app."""
+        if not self.open_on_host:
+            return {"available": False, "why": "turned off in harness.yaml (dashboard.editors.open_on_host)"}
         if not self.viewer_on_host(request):
-            return {"available": False, "why": "your browser is not on the dashboard's host; use a link or download",
-                    "editors": []}
-        eds = editors.detect()
-        if not eds:
-            return {"available": False, "why": "no text editor found on the host", "editors": []}
+            return {"available": False, "why": "your browser is not on the dashboard's host"}
         if editors.graphical_env() is None:
-            return {"available": False, "why": "nobody is logged in to the host's desktop", "editors": []}
-        return {"available": True, "why": "", "editors": [e.public() for e in eds]}
+            return {"available": False, "why": "nobody is logged in to the host's desktop"}
+        return {"available": True, "why": ""}
 
     # ---- posture, address and case: live from the Settings page, and the next start's defaults --------
     def address_mode(self) -> str:
@@ -911,14 +905,14 @@ def create_app(dash: Dashboard) -> Starlette:
         text = src.text if len(src.text) <= limit else src.text[:limit] + f"\n... [{len(src.text) - limit} more characters]"
         return JSONResponse({"id": src.id, "kind": src.kind, "line": src.line, "text": text})
 
-    # -- hunt plans folder: list, view/download, open in an editor --
+    # -- hunt plans folder: list, view/download, open in an app --
     async def plans(request: Request) -> Response:
         h = dash.harness
         host = await asyncio.to_thread(dash.host_open, request)
         files = sorted((f for d in h.plan_dirs for f in huntplans.entries(d)), key=lambda f: -f["mtime"])
         return JSONResponse({"folder": str(h.hunt_plans_dir), "vuln_folder": str(h.vuln_dir), "emulation_folder": str(h.emulation_dir),
                              "reports_folder": str(h.reports_dir), "examples_folder": str(h.report_examples_dir), "files": files,
-                             "host": host, "links": dash.editor_cfg["links"], "vscode_remote": dash.editor_cfg["vscode_remote"]})
+                             "host": host})
 
     def plan_path(request: Request) -> Path | None:
         """A file directly in one of the case's plan and report folders (never raw/, older/ or maps/)."""
@@ -932,7 +926,7 @@ def create_app(dash: Dashboard) -> Starlette:
         if not path:
             return JSONResponse(NO_PLAN, 404)
         if path.stat().st_size > 20 * 1024 * 1024:
-            raise ValueError("file too large to show here; open it in an editor")
+            raise ValueError("file too large to show here")
         data = path.read_bytes()
         if request.query_params.get("download"):
             safe = re.sub(r"[^A-Za-z0-9._-]", "_", path.name)
@@ -959,16 +953,14 @@ def create_app(dash: Dashboard) -> Starlette:
                         headers={"Content-Disposition": f'attachment; filename="{safe}"'})
 
     async def plan_open(request: Request) -> Response:
-        d = await body(request)
         path = plan_path(request)
         if not path:
             return JSONResponse(NO_PLAN, 404)
         host = await asyncio.to_thread(dash.host_open, request)
         if not host["available"]:
             return JSONResponse({"error": f"can't open it on the host: {host['why']}"}, 403)
-        editor = str(d.get("editor") or "")
-        msg = await asyncio.to_thread(editors.open_file, editor, path)
-        dash.harness.audit.record("dashboard_open_file", file=str(path), editor=editor,
+        msg = await asyncio.to_thread(editors.open_ask, path)
+        dash.harness.audit.record("dashboard_open_file", file=str(path),
                                   client=request.client.host if request.client else "?", by=user_of(request))
         return JSONResponse({"ok": True, "message": msg})
 

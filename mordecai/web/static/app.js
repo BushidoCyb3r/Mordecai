@@ -1806,17 +1806,16 @@ function casePlans(body) {
       el("button", { type: "button", class: "btn btn-sm", onclick: () => setPlaybook("report") }, icon("file", 14), "Write a report"),
       el("button", { type: "button", class: "btn btn-sm", onclick: () => setPlaybook("vulnerability_assessment") }, icon("shield", 14), "Assess vulnerabilities"))));
   if (!P) { body.append(el("div", { class: "empty", text: "Loading…" })); return; }
-  if (!P.host.available && P.host.why) body.append(el("div", { class: "muted small plans-why", text: `Opening in an editor on the host: ${P.host.why}.` }));
+  if (!P.host.available && P.host.why) body.append(el("div", { class: "muted small plans-why", text: `Open downloads the file: ${P.host.why}.` }));
   if (!P.files.length) { body.append(el("div", { class: "empty", text: "No plans or reports yet. Pick the hunt plan, emulation plan, report or vulnerability assessment playbook." })); return; }
   for (const x of P.files) body.append(planCard(x, true));
 }
 
-/* ---------------------------------------------------------------- hunt plans: view, download, open in an editor */
+/* ---------------------------------------------------------------- hunt plans: open, view, export to Word */
 const PLAN_KIND = { plan: "Hunt plan", results: "Hunt results", layer: "ATT&CK Navigator layer", vuln_report: "Vulnerability report",
   emulation_plan: "Emulation plan", emulation_results: "Emulation results", report: "Report draft", report_final: "Final report", other: "File" };
 const PLAN_COUNTED = new Set(["plan", "vuln_report", "emulation_plan", "report", "report_final"]);
 const PLAN_FILE_RE = /^(hunt_plan_|hunt_results_|attack_layer_|vuln_report_|emulation_plan_|emulation_results_|report_)[\w.-]+\.(md|json)$/i;
-const LINK_NAMES = { vscode: "VS Code", obsidian: "Obsidian" };
 async function refreshPlans() {
   try { S.plans = await api("/api/plans"); } catch (e) { return; }
   if (S.insp.open && !S.insp.thread) renderInspSoon();
@@ -1830,30 +1829,12 @@ function planPath(name) {
     : (S.plans && S.plans.folder) || (S.st && S.st.plans_folder) || "";
   return f ? f.path : folder ? `${folder}/${name}` : name;
 }
-function linkUrl(kind, path) {
-  const remote = S.plans && S.plans.vscode_remote;
-  if (kind === "vscode") return remote ? `vscode://vscode-remote/${remote}${encodeURI(path)}` : `vscode://file${encodeURI(path)}`;
-  return `obsidian://open?path=${encodeURIComponent(path)}`;
-}
-// The ways this browser can open a file: editors on the host (when the browser is on the host), else links that
-// hand the file to VS Code / Obsidian on the viewer's own computer.
-function openChoices(name) {
-  const P = S.plans;
-  if (!P) return [];
-  if (P.host.available) return P.host.editors.map((e) => ({ key: "host:" + e.id, label: e.name, isDefault: e.default,
-    end: e.default ? "default" : "", run: () => openOnHost(name, e) }));
-  return (P.links || []).map((k) => ({ key: "link:" + k, label: LINK_NAMES[k] || k, end: "on your computer", run: () => openLink(k, name) }));
-}
-async function openOnHost(name, e) {
-  try { await api(`/api/plans/${encodeURIComponent(name)}/open`, { editor: e.id }); toast(`Opening ${name} in ${e.name}`); }
+function clickLink(href, download) { const a = el("a", { href, download, hidden: true }); document.body.append(a); a.click(); a.remove(); }
+function downloadPlan(name) { clickLink(planUrl(name, true), name); }
+async function openOnHost(name) {
+  try { await api(`/api/plans/${encodeURIComponent(name)}/open`, {}); toast(`Opening ${name} in the app you choose`); }
   catch (err) { toast(err.message, true); }
 }
-function clickLink(href, download) { const a = el("a", { href, download, hidden: true }); document.body.append(a); a.click(); a.remove(); }
-function openLink(kind, name) {
-  clickLink(linkUrl(kind, planPath(name)));
-  toast(kind === "obsidian" ? "Sent to Obsidian. The file must be inside one of your vaults." : `Sent to ${LINK_NAMES[kind] || kind}`);
-}
-function downloadPlan(name) { clickLink(planUrl(name, true), name); }
 async function viewPlan(name) {
   let text;
   try { text = await api(planUrl(name)); } catch (e) { toast(e.message, true); return; }
@@ -1861,31 +1842,16 @@ async function viewPlan(name) {
     body: [name.toLowerCase().endsWith(".json") ? el("pre", { class: "code", text }) : md(text)],
     foot: [el("span", { class: "note" }), ...planActions(name, false), el("button", { type: "button", class: "btn btn-sm", onclick: () => dlg.close() }, "Close")] });
 }
-function fileMenu(name) {
-  const items = openChoices(name).map((c) => ({ icon: "external", label: `Open in ${c.label}`, end: c.end,
-    run: c.run }));
-  const why = S.plans && !S.plans.host.available ? S.plans.host.why : "";
-  if (why && S.plans.links && S.plans.links.length) items.push({ icon: "alert", label: `Not on the host: ${why}`, disabled: true, run: () => {} });
-  if (items.length) items.push("-");
-  items.push({ icon: "file", label: "View here", run: () => viewPlan(name) },
-    { icon: "download", label: "Download", run: () => downloadPlan(name) },
-    ...(/\.md$/i.test(name) ? [{ icon: "download", label: "Download as Word (.docx)", run: () => downloadDocx(name) }] : []),
-    { icon: "copy", label: "Copy path", end: planPath(name).length > 46 ? "…" + planPath(name).slice(-45) : planPath(name), run: () => copyText(planPath(name)) });
-  return items;
-}
 // "Open": on the host, the system asks which app to use; elsewhere the browser downloads it and offers to open it.
 function openAsk(name) {
-  if (S.plans && S.plans.host.available) openOnHost(name, { id: "ask", name: "the app you choose" });
+  if (S.plans && S.plans.host.available) openOnHost(name);
   else downloadPlan(name);
 }
 function planActions(name, withView = true) {
   const main = el("button", { type: "button", class: "btn btn-sm btn-primary", title: "Open it in an app you choose",
     onclick: () => openAsk(name) }, icon("external", 14), "Open");
-  const caret = el("button", { type: "button", class: "btn btn-sm btn-primary split-caret", "aria-label": "Open with…", title: "Open with…",
-    onclick: (e) => openMenu(e.currentTarget, fileMenu(name)) }, icon("chevD", 14));
-  return [el("span", { class: "split" }, main, caret),
+  return [main,
     withView ? el("button", { type: "button", class: "btn btn-sm", onclick: () => viewPlan(name) }, icon("file", 14), "View") : null,
-    el("button", { type: "button", class: "btn btn-sm", onclick: () => downloadPlan(name) }, icon("download", 14), "Download"),
     /\.md$/i.test(name) ? el("button", { type: "button", class: "btn btn-sm", title: "Download as a Word document", onclick: () => downloadDocx(name) }, icon("download", 14), ".docx") : null,
     el("button", { type: "button", class: "btn btn-ghost icon-btn btn-sm", "aria-label": "Copy path", title: "Copy path", onclick: () => copyText(planPath(name)) }, icon("copy", 14))].filter(Boolean);
 }
@@ -1896,16 +1862,16 @@ function planCard(f, inPanel) {
     el("div", { class: "head" }, el("span", { class: "ic" }, icon("file", 16)), el("span", { class: "kind", text: PLAN_KIND[f.kind] || "File" }),
       el("span", { class: "mono name", title: f.path || f.name, text: f.name })),
     f.title ? el("div", { class: "title", text: f.title }) : null,
-    f.kind === "layer" ? el("div", { class: "muted small", text: "Download it, then in ATT&CK Navigator: Open Existing Layer, Upload from local." }) : null,
+    f.kind === "layer" ? el("div", { class: "muted small", text: "In ATT&CK Navigator: Open Existing Layer, Upload from local, then pick this file." }) : null,
     meta ? el("div", { class: "muted small", text: meta }) : null,
     el("div", { class: "toolbar" }, ...planActions(f.name)));
 }
-// A plan file named in agent text becomes a link that opens the same menu.
+// A plan file named in agent text becomes a link that opens it in the viewer.
 function fileRef(text) {
   const base = String(text).split("/").pop();
   if (!PLAN_FILE_RE.test(base)) return null;
-  const n = el("span", { class: "file-ref", role: "button", tabindex: "0", title: "Open, view or download this file" }, icon("file", 12), text);
-  const go = (e) => { e.preventDefault(); e.stopPropagation(); openMenu(n, fileMenu(base)); };
+  const n = el("span", { class: "file-ref", role: "button", tabindex: "0", title: "View this file" }, icon("file", 12), text);
+  const go = (e) => { e.preventDefault(); e.stopPropagation(); viewPlan(base); };
   n.addEventListener("click", go);
   n.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") go(e); });
   return n;
