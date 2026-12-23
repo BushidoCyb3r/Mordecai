@@ -6,6 +6,8 @@ page show the build that is running.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-22
+
 ### Changed
 - The Claude profiles now use Claude Opus 5.6 and Claude Sonnet 5.6. Opus 5.6 requires 30-day data retention.
 - The ChatGPT profiles are now GPT-6.3 Astra, GPT-6.2 Sol and GPT-6 Luna.
