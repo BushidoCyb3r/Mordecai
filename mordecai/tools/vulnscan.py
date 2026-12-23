@@ -47,6 +47,7 @@ DEFAULT_TOOLS = [
     "wpscan", "searchsploit", "trivy", "grype", "lynis", "ping", "traceroute", "arp-scan",
 ]
 # Refused options, matched against the whole argument string. "*" applies to every program.
+_CURL_FLAGS = r"-[aBfgGiIjJklLMnNOpqRsSvVZ0-9#:]*"  # curl's short options without a value
 DEFAULT_DENY: dict[str, list[str]] = {
     # a config file can carry any option, including the ones refused below, where this check cannot see them
     "*": [r"(^|\s)--?(exec|execute|shell|upload|delete)(\s|=|$)", r"(^|\s)--?config(\s|=|$)"],
@@ -59,8 +60,10 @@ DEFAULT_DENY: dict[str, list[str]] = {
     "sslscan": [r"--targets[= ]"],
     "testssl.sh": [r"--file[= ]"], "testssl": [r"--file[= ]"],
     "sslyze": [r"--targets_in[= ]"],
-    "curl": [r"(^|\s)(-X|--request)[= ]?(PUT|POST|DELETE|PATCH)\b",
-             r"(^|\s)(-T|--upload-file|-d|--data\S*|-F|--form\S*|--json)(\s|=|$)",
+    # a short option may follow others that take no value (-sX) and carry its value itself (-XPOST, -dx=1)
+    "curl": [rf"(^|\s)((?-i:{_CURL_FLAGS}X)|--request)[= ]?(PUT|POST|DELETE|PATCH)\b",
+             rf"(^|\s)(?-i:{_CURL_FLAGS}[TdF])",
+             r"(^|\s)(--upload-file|--data\S*|--form\S*|--json)(\s|=|$)",
              r"(^|\s)(?-i:-[A-Za-z]*K)"],  # -K / -sK: read options from a file (case-sensitive: -k is fine)
     "ffuf": [r"(^|\s)(-d|-X|-request)(\s|=|$)"],
     "wpscan": [r"(^|\s)(-P|--passwords|-U|--usernames)(\s|=|$)"],
@@ -71,6 +74,7 @@ DEFAULT_DENY: dict[str, list[str]] = {
 READ_DIRS = ["/usr/share", "/opt", "/var/lib/nuclei", "/root/nuclei-templates"]
 FILE_EXT = {"xml", "txt", "json", "jsonl", "yaml", "yml", "csv", "html", "htm", "nmap", "gnmap", "lst", "conf", "cfg",
             "nse", "md", "log", "out", "php", "asp", "aspx", "jsp", "js", "sh", "py", "pem", "crt", "key", "db"}
+_AUTHORITY = re.compile(r"://([^/?#\s]*)")
 _URL = re.compile(r"[a-z][a-z0-9+.-]*://(\[[^\]]+\]|[^/:?#\s]+)", re.I)
 _HOSTNAME = re.compile(r"^(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}\.?$", re.I)
 _RANGE = re.compile(r"^\d{1,3}(-\d{1,3})?(\.(\d{1,3}(-\d{1,3})?|\*)){3}$")  # 10.0.0.1-50, 10.0.*.1 (not port ranges)
@@ -131,6 +135,9 @@ def hosts_in_args(args: list[str], resolve: Callable[[str], list[str]] | None = 
         if re.search(r"(?i)(^|[^a-z0-9+.-])file:", tok):
             problems.append(f"'{tok}': file: URLs read files on this machine, not targets")
             continue
+        if any("@" in a for a in _AUTHORITY.findall(tok)):  # http://10.0.0.5:80@other.example/ goes to other.example
+            problems.append(f"'{tok}': write URLs without a user name (no @ before the path)")
+            continue
         for url_host in _URL.findall(tok):
             hosts.append(url_host.strip("[]").lower())
         rest = _URL.sub(" ", tok)
@@ -141,8 +148,9 @@ def hosts_in_args(args: list[str], resolve: Callable[[str], list[str]] | None = 
             if _RANGE.match(piece) and not _ip(piece) and not _net(piece):
                 problems.append(f"'{piece}': write targets as single addresses or CIDRs, not ranges or wildcards")
                 continue
-            host = piece
-            m = re.match(r"^(\[[0-9a-f:]+\]|[^:]+):\d{1,5}$", piece, re.I)  # host:port
+            # curl takes an address without http:// too: the host is what stands before the path and after an @
+            host = piece if _net(piece) or Path(piece).exists() else re.split(r"[/?#\\]", piece)[0].rpartition("@")[2]
+            m = re.match(r"^(\[[0-9a-f:]+\]|[^:]+):\d{1,5}$", host, re.I)  # host:port
             if m:
                 host = m.group(1).strip("[]")
             if _ip(host) or _net(host):

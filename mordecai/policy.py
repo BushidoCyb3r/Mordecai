@@ -186,7 +186,24 @@ def _matches_target(value: str, patterns: list[str]) -> bool:
     return False
 
 
-Approver = Callable[[str, dict[str, Any], str, str], Awaitable[tuple[bool, str] | tuple[bool, str, str]]]  # (approved, note[, who decided])
+def _overlaps(value: str, patterns: list[str]) -> bool:
+    """A range (10.0.1.0/24) that shares an address with a pattern. Hostname patterns are not resolved."""
+    try:
+        net = ipaddress.ip_network(value, strict=False)
+    except ValueError:
+        return False
+    for p in patterns:
+        try:
+            other = ipaddress.ip_network(p, strict=False)
+        except ValueError:
+            continue
+        if net.version == other.version and net.overlaps(other):
+            return True
+    return False
+
+
+# (approved, note[, who decided: "" when nobody did, as after a timeout])
+Approver = Callable[[str, dict[str, Any], str, str], Awaitable[tuple[bool, str] | tuple[bool, str, str]]]
 # (tool, target value) -> aliases of that target (e.g. a Velociraptor client id -> hostname, fqdn, last IP)
 TargetResolver = Callable[[str, str], Awaitable[list[str]]]
 
@@ -311,7 +328,7 @@ class PolicyGate:
         return names
 
     def _protected(self, names: dict[str, list[str]]) -> list[str]:
-        return [t for t, ns in names.items() if any(_matches_target(n, self.protected_assets) for n in ns)]
+        return [t for t, ns in names.items() if any(_matches_target(n, self.protected_assets) or _overlaps(n, self.protected_assets) for n in ns)]
 
     async def _decide(self, tool, arguments, rationale, agent, tier, why, ask_in_observe: bool = False,
                       reads_only: bool = False, reaches: bool = True) -> Decision:
@@ -359,6 +376,8 @@ class PolicyGate:
         by = who[0] if who else ""  # the dashboard names the signed-in user; the CLI has only the configured operator
         if ok:
             return Decision("approve", True, f"approved by analyst: {note}".strip(), why, by or self.audit.operator, by)
+        if who and not by:  # a timeout or an automatic answer: "analyst DENIED" is learned as the analyst's judgment
+            return Decision("approve", False, f"not approved, no analyst decided: {note}", why)
         return Decision("approve", False, f"analyst DENIED: {note or 'no reason given'}", why, by=by)
 
 
@@ -382,5 +401,5 @@ async def cli_approver(tool: str, arguments: dict[str, Any], rationale: str, why
     return await asyncio.to_thread(ask)
 
 
-async def deny_all_approver(tool, arguments, rationale, why) -> tuple[bool, str]:
-    return False, "non-interactive run: approvals auto-denied"
+async def deny_all_approver(tool, arguments, rationale, why) -> tuple[bool, str, str]:
+    return False, "non-interactive run: approvals auto-denied", ""

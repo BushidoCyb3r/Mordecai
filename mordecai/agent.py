@@ -1859,7 +1859,8 @@ class Harness:
                     omitted += 1
             what = ", ".join(shown) or "no identifier-like arguments"
             more = f" ({omitted} free-text argument(s) left out)" if omitted else ""
-            self.memory.add("feedback", f"Analyst denied {d['tool']}",
+            # one memory per action and target: a denial for another host does not replace this one's reason
+            self.memory.add("feedback", f"Analyst denied {d['tool']} ({', '.join(shown)[:150] or self.case.id})",
                             f"Agent {d['agent']} requested {d['tool']} with {what}{more}. {d['reason']}",
                             tags=[d["tool"]], source="analyst")
         self.executor.denials.clear()
@@ -1999,6 +2000,10 @@ class Harness:
             return False
         self.audit.record("finding_verdict", finding=finding_id, verdict=verdict, note=note, by=by or self.cfg.operator)
         f = next(x for x in self.case.data["findings"] if x["id"] == finding_id)
+        for kind in {"tp": ["false_positive"], "inconclusive": ["false_positive", "ttp"]}.get(verdict, ["ttp"]):
+            for m in self.memory.list("approved", kind, limit=-1):  # what an earlier verdict on this finding taught
+                if m["case_id"] == self.case.id and f"The analyst marked finding {finding_id} (" in m["content"]:
+                    self.memory.set_status(m["id"], "retired", by or self.cfg.operator)
         if verdict in ("fp", "benign", "tp"):
             techs, assets = _facts(f.get("attack_techniques") or []), _facts(f.get("affected_assets") or [])
             word = {"fp": "a false positive", "benign": "benign", "tp": "a true positive"}[verdict]

@@ -290,14 +290,16 @@ def export_training(cases_dir: Path, out_path: Path, min_rating: int = 4) -> int
     with open(out_path, "w", encoding="utf-8") as out:
         for case_json in sorted(cases_dir.glob("*/case.json")):
             data = json.loads(case_json.read_text())
-            ratings = {r["run"]: r["rating"] for r in data.get("ratings", [])}
+            # a rating is for one conversation; only old ones without a conversation count for the whole session
+            ratings = {r.get("conversation") or r["run"]: r["rating"] for r in data.get("ratings", [])}
             for tr in sorted((case_json.parent / "transcripts").rglob("*.json")):
                 session = tr.stem.split("__")[0]  # transcripts/<conversation>/<session>__<agent>__<n>.json
-                if ratings.get(session, 0) < min_rating:
+                rating = ratings.get(tr.parent.name, ratings.get(session, 0))
+                if rating < min_rating:
                     continue
                 t = json.loads(tr.read_text())
                 msgs = [{k: v for k, v in m.items() if not k.startswith("_")} for m in t["messages"]]
                 out.write(json.dumps({"messages": msgs, "tools": t.get("tools", []),
-                                      "meta": {"case": data["id"], "agent": t.get("agent"), "rating": ratings[session]}}) + "\n")
+                                      "meta": {"case": data["id"], "agent": t.get("agent"), "rating": rating}}) + "\n")
                 n += 1
     return n

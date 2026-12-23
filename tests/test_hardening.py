@@ -569,3 +569,37 @@ def test_tls_settings_reach_httpx_without_deprecated_arguments(tmp_path):
         asyncio.run(b.aclose())
     with pytest.raises((OSError, ssl.SSLError)):  # a client key that is not there fails loudly, never silently
         tls_context(True, (str(cert), str(tmp_path / "missing.key")))
+
+
+def test_a_range_holding_a_protected_asset_escalates(tmp_path):
+    g = gate(tmp_path, asked := [])
+    g.protected_assets = ["10.0.1.5", "10.9.0.0/16"]
+    hit = lambda t: g._protected({t: [t]})  # noqa: E731
+    assert hit("10.0.1.0/24") and hit("10.9.3.0/24") and hit("10.0.0.0/8") and hit("10.0.1.5")
+    assert not hit("10.0.2.0/24") and not hit("10.0.1.6") and not hit("ws01")
+    d = asyncio.run(g.authorize("vuln_run", {"tool": "nmap", "targets": ["10.0.1.0/24"]}, "", "vuln_assessor"))
+    assert d.allowed and "PROTECTED ASSET ['10.0.1.0/24']" in asked[-1]
+    # the authorized scope still needs all of a range inside it
+    g.allowed_targets = ["10.0.1.0/25"]
+    assert not asyncio.run(g.authorize("vuln_run", {"targets": ["10.0.1.0/24"]}, "", "vuln_assessor")).allowed
+
+
+def test_only_a_person_denies(tmp_path):
+    from mordecai.policy import deny_all_approver
+    g = gate(tmp_path, [])
+    g.allowed_targets = []
+
+    def reason(approver):
+        g.approver = approver
+        return asyncio.run(g.authorize("vuln_run", {"targets": ["10.0.0.5"]}, "", "vuln_assessor")).reason
+
+    async def person(*a):
+        return False, "not today", "sam"
+
+    async def console(*a):
+        return False, "not today"
+
+    async def timeout(*a):
+        return False, "no analyst decision within 1s", ""
+    assert "analyst DENIED" in reason(person) and "analyst DENIED" in reason(console)
+    assert "analyst DENIED" not in reason(timeout) and "analyst DENIED" not in reason(deny_all_approver)

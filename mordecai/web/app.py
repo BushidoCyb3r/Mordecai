@@ -375,10 +375,10 @@ class Dashboard:
                 h.emit("approval_resolved", {"id": aid, "approved": False, "note": note})
             raise
         self.pending.pop(aid, None)
-        by = entry.get("by") or self.cfg.operator
+        by = entry.get("by") or ""  # "": nobody decided (a timeout)
         h.history.approval_update(aid, status=status, note=note[:2000], decided_by=by, decided=time.time())
         h.emit("approval_resolved", {"id": aid, "approved": ok, "note": note, "by": by})
-        return ok, note, entry.get("by") or ""
+        return ok, note, by
 
     @staticmethod
     def _public(p: dict[str, Any]) -> dict[str, Any]:
