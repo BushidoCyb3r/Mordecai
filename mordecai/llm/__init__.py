@@ -32,11 +32,15 @@ def make_backend(profile: ModelProfile) -> LLMBackend:
         from .openai_compat import OpenAICompatBackend
 
         return OpenAICompatBackend(profile)
+    if profile.provider == "openai_responses":
+        from .openai_responses import OpenAIResponsesBackend
+
+        return OpenAIResponsesBackend(profile)
     if profile.provider == "anthropic":
         from .anthropic_backend import AnthropicBackend
 
         return AnthropicBackend(profile)
-    raise ValueError(f"unknown provider '{profile.provider}' (use openai_compat or anthropic)")
+    raise ValueError(f"unknown provider '{profile.provider}' (use openai_compat, openai_responses or anthropic)")
 
 
 __all__ = ["make_backend", "DeltaFn", "LLMBackend", "LLMResponse", "ModelNotReady", "NotReadyBackend", "ToolCall",

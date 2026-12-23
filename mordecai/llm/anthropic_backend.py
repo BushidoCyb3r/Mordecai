@@ -3,7 +3,7 @@
 - adaptive thinking + effort from the profile
 - server-side refusal fallbacks enabled by default on models that support it
 - assistant content blocks (incl. thinking blocks) are replayed verbatim via the
-  private "_anthropic" key so multi-turn tool use stays valid.
+  private "_native" key so multi-turn tool use stays valid.
 - every request streams (timeout protection); with an on_delta sink, text deltas are forwarded as they arrive.
   After a mid-stream server-side fallback the partial text is kept and the fallback model continues it, so the
   streamed text never has to be retracted.
@@ -17,7 +17,8 @@ from typing import Any
 from ..config import ModelProfile
 from .base import DeltaFn, LLMResponse, ToolCall, ToolSpec
 
-_FALLBACK_MODELS = {"claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"}
+_FALLBACK_MODELS = {"claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5",
+                    "claude-sonnet-5-6", "claude-sonnet-5-5"}
 _FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 
@@ -53,8 +54,8 @@ class AnthropicBackend:
             elif role == "user":
                 out.append({"role": "user", "content": m["content"]})
             elif role == "assistant":
-                if "_anthropic" in m:
-                    out.append({"role": "assistant", "content": m["_anthropic"]})
+                if "_native" in m:
+                    out.append({"role": "assistant", "content": m["_native"]})
                     continue
                 blocks: list[dict[str, Any]] = []
                 if m.get("content"):
@@ -159,7 +160,7 @@ class AnthropicBackend:
                     err = "" if isinstance(b.input, dict) else "tool input was not a JSON object"
                     calls.append(ToolCall(b.id, b.name, args, err))
 
-        assistant: dict[str, Any] = {"role": "assistant", "content": text or None, "_anthropic": raw_blocks}
+        assistant: dict[str, Any] = {"role": "assistant", "content": text or None, "_native": raw_blocks}
         if calls:
             assistant["tool_calls"] = [
                 {"id": c.id, "type": "function", "function": {"name": c.name, "arguments": json.dumps(c.arguments)}}

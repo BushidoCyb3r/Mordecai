@@ -653,7 +653,7 @@ class Agent:
         facts = self.facts(min(16000, int(0.08 * budget * 4))) if self.facts else ""
         rest = self.messages[cut:]
         for m in rest:  # replayed provider-private blocks (e.g. thinking) are bound to the old prefix
-            m.pop("_anthropic", None)
+            m.pop("_native", None)
         dropped = cut - 1 - len(kept)
         self.messages = [self.messages[0], *({"role": "user", "content": t, "_task": True} for t in kept.values()),
                          compaction.notes(summary, facts, dropped, bool(kept)), *rest]
@@ -686,7 +686,7 @@ class Agent:
         """Resume from a saved state under a fresh system prompt (session details change between runs)."""
         msgs = state.get("messages") or []
         for m in msgs:  # provider-private blocks are bound to the old prompt prefix
-            m.pop("_anthropic", None)
+            m.pop("_native", None)
         self.messages = [self.messages[0], *msgs]
         self.usage = {**self.usage, **(state.get("usage") or {})}
         self.partial = {str(k): list(v) for k, v in (state.get("partial") or {}).items()}
@@ -1273,15 +1273,17 @@ class Harness:
         recommended tasks, the identifiers in its details). The full report stays in the history (case_get)."""
         if not self.report_full_calls:
             return
-        later = 0  # the orchestrator's replies after the message
+        later: list[dict[str, Any]] = []  # the orchestrator's replies after the message
         for m in reversed(agent.messages):
             if m["role"] == "assistant":
-                later += 1
-            elif (later >= self.report_full_calls and m["role"] == "tool"
+                later.append(m)
+            elif (len(later) >= self.report_full_calls and m["role"] == "tool"
                   and m.get("name") in ("subagent_spawn", "subagent_message")
                   and (ref := handoff.report_ref(str(m.get("content") or "")))
                   and (short := self._short_report(ref))):
                 m["content"] = short
+                for reply in later:  # their thinking blocks are bound to the history as it was: Claude rejects them
+                    reply.pop("_native", None)
 
     def _case_get(self, ids: list[str]) -> str:
         want = handoff.parse_refs(ids)
@@ -1700,6 +1702,9 @@ class Harness:
             new = self.cfg.models.get(prof.name) if prof else None
             if new is not None and new is not prof:
                 ag.backend = self.backend(prof.name)
+                if new.provider != prof.provider:
+                    for m in ag.messages:
+                        m.pop("_native", None)
 
     async def investigate(self, text: str, display: str | None = None, playbook: str = "", by: str = "") -> str:
         """by: the signed-in dashboard user who sent it."""
@@ -2034,7 +2039,9 @@ class Harness:
         self.model_name = name
         self.lead.backend = self.backend(name)
         for m in self.lead.messages:
-            m.pop("_anthropic", None)  # provider-private blocks don't transfer across models
+            m.pop("_native", None)  # provider-private blocks don't transfer across models
+            for tc in m.get("tool_calls") or []:
+                tc.pop("extra_content", None)
         self.audit.record("model_switch", model=name, by=by or self.cfg.operator)
 
     async def close(self) -> None:

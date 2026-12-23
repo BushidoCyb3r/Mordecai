@@ -129,7 +129,7 @@ class EnvFile:
 @dataclass
 class ModelProfile:
     name: str
-    provider: str  # "openai_compat" | "anthropic"
+    provider: str  # "openai_compat" | "openai_responses" | "anthropic"
     model: str
     base_url: str = ""
     api_key: str = ""
@@ -147,14 +147,14 @@ class ModelProfile:
     effort: str = "high"  # anthropic only
     stream: bool = True  # stream tokens to the UI; openai_compat falls back to non-streaming if the server refuses
     label: str = ""  # name shown in the dashboard's model picker
-    group: str = ""  # picker section: Gateway | Claude | ChatGPT | Local | ...
+    group: str = ""  # picker section: Gateway | Claude | ChatGPT | Gemini | Local | ...
     max_tokens_param: str = "max_tokens"  # openai_compat: "max_completion_tokens" for OpenAI's own API
 
     def problem(self) -> str:
         """Why this profile cannot work yet ('' when it looks usable). Reachability is not checked."""
         if "CHANGE-ME" in f"{self.base_url} {self.model}":
             return "fill in its CHANGE-ME values (in config/models.yaml, or the variables it names in config/.env)"
-        if self.provider == "openai_compat" and not self.base_url:
+        if self.provider != "anthropic" and not self.base_url:
             return "no base_url"
         if self.provider == "anthropic":
             if importlib.util.find_spec("anthropic") is None:
@@ -163,6 +163,8 @@ class ModelProfile:
                 return "no API key: set ANTHROPIC_API_KEY in config/.env"
         if "api.openai.com" in self.base_url and not self.api_key:
             return "no API key: set OPENAI_API_KEY in config/.env"
+        if "generativelanguage.googleapis.com" in self.base_url and not self.api_key:
+            return "no API key: set GEMINI_API_KEY in config/.env"
         return ""
 
     def public(self) -> dict[str, Any]:

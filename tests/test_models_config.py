@@ -18,11 +18,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_dashboard import H, login, make  # noqa: E402
 
 from mordecai import service  # noqa: E402
-from mordecai.config import load_config  # noqa: E402
+from mordecai.config import ModelProfile, load_config  # noqa: E402
 from mordecai.llm.openai_compat import OpenAICompatBackend  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENAI_MODEL", "OPENAI_MODEL_SMALL", "GATEWAY_BASE_URL", "GATEWAY_MODEL",
+KEYS = ("GEMINI_API_KEY", "OLLAMA_MODEL", "VLLM_MODEL", "LLAMACPP_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY",
+        "OPENAI_MODEL", "OPENAI_MODEL_SMALL", "GATEWAY_BASE_URL", "GATEWAY_MODEL",
         "MORDECAI_MODEL", "MY_LLM_API_KEY")
 
 
@@ -41,7 +42,7 @@ def shipped(tmp_path: Path, monkeypatch, local: str | None = None) -> Path:
 def test_shipped_models(tmp_path, monkeypatch):
     cfg = load_config(shipped(tmp_path, monkeypatch))
     groups = {p.group for p in cfg.models.values()}
-    assert {"Gateway", "Claude", "ChatGPT", "Local"} <= groups
+    assert {"Gateway", "Claude", "ChatGPT", "Gemini", "Local"} == groups
     assert {"org-gateway", "claude-opus", "claude-sonnet", "claude-haiku", "chatgpt", "chatgpt-luna",
             "local-ollama", "local-vllm", "local-textmode", "my-local-model"} <= set(cfg.models)
     assert cfg.default_model == "my-local-model" and "claude-mythos" not in cfg.models  # commented out
@@ -49,8 +50,12 @@ def test_shipped_models(tmp_path, monkeypatch):
     m = cfg.models
     assert "CHANGE-ME" in m["my-local-model"].problem() and "CHANGE-ME" in m["org-gateway"].problem()
     assert "OPENAI_API_KEY" in m["chatgpt"].problem()
-    assert m["chatgpt"].model == "gpt-5.6-sol" and m["chatgpt"].max_tokens_param == "max_completion_tokens"
-    assert m["local-ollama"].problem() == "" and m["local-ollama"].public()["ready"] is True
+    assert m["chatgpt"].model == "gpt-6.2-sol" and m["chatgpt"].provider == "openai_responses"
+    assert "GEMINI_API_KEY" in m["gemini-helium"].problem()
+    assert not any(p.public()["ready"] for p in m.values())  # nothing is set up yet: the picker lists no model
+    monkeypatch.setenv("OLLAMA_MODEL", "qwen3:32b")
+    m = load_config(tmp_path / "harness.yaml").models
+    assert [n for n, p in m.items() if p.public()["ready"]] == ["local-ollama"]
     assert m["my-local-model"].label == "My local model" and m["my-local-model"].public()["group"] == "Local"
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     monkeypatch.setenv("OPENAI_MODEL", "gpt-other")
@@ -104,8 +109,9 @@ def test_openai_token_param(tmp_path, monkeypatch):
         return {"choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}], "usage": {}}
 
     monkeypatch.setattr(OpenAICompatBackend, "_post", fake_post)
-    asyncio.run(OpenAICompatBackend(cfg.models["chatgpt"]).chat([{"role": "user", "content": "hi"}], []))
-    assert sent["max_completion_tokens"] == 32000 and "max_tokens" not in sent and sent["reasoning_effort"] == "medium"
+    prof = ModelProfile(name="t", provider="openai_compat", model="m", base_url="http://x/v1", max_tokens_param="max_completion_tokens")
+    asyncio.run(OpenAICompatBackend(prof).chat([{"role": "user", "content": "hi"}], []))
+    assert sent["max_completion_tokens"] == 4096 and "max_tokens" not in sent
     sent.clear()
     asyncio.run(OpenAICompatBackend(cfg.models["local-ollama"]).chat([{"role": "user", "content": "hi"}], []))
     assert sent["max_tokens"] == 4096 and "max_completion_tokens" not in sent
@@ -273,7 +279,9 @@ def test_a_model_that_is_not_set_up_stops_the_run_with_what_to_do(tmp_path, monk
     import asyncio
 
     from mordecai.llm import ModelNotReady, NotReadyBackend, make_backend
-    cfg = load_config(shipped(tmp_path, monkeypatch))
+    shipped(tmp_path, monkeypatch)
+    monkeypatch.setenv("OLLAMA_MODEL", "qwen3:32b")
+    cfg = load_config(tmp_path / "harness.yaml")
     b = make_backend(cfg.model())
     assert isinstance(b, NotReadyBackend) and b.profile_name == "my-local-model"
     with pytest.raises(ModelNotReady, match=r"'my-local-model' is not set up yet: fill in its CHANGE-ME.*model picker"):

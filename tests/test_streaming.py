@@ -204,7 +204,7 @@ def anthropic_sse(model: str) -> bytes:
     return "".join(f"event: {k}\ndata: {json.dumps(v)}\n\n" for k, v in evs).encode()
 
 
-@pytest.mark.parametrize("model", ["claude-test-model", "claude-opus-5-5"])  # plain and server-side-fallback (beta) paths
+@pytest.mark.parametrize("model", ["claude-test-model", "claude-opus-5-6"])  # plain and server-side-fallback (beta) paths
 def test_anthropic_stream_forwards_text(model):
     anthropic = pytest.importorskip("anthropic")
     hx = pytest.importorskip("httpx2")  # the SDK's HTTP client package
@@ -229,8 +229,88 @@ def test_anthropic_stream_forwards_text(model):
     # prompt caching: system prompt (with the tools before it) and the newest message are breakpoints
     assert body["system"][-1]["cache_control"] == {"type": "ephemeral"} and body["system"][-1]["text"] == "sys"
     assert body["messages"][-1]["content"][-1] == {"type": "text", "text": "go", "cache_control": {"type": "ephemeral"}}
-    if model == "claude-opus-5-5":
+    if model == "claude-opus-5-6":
         assert "server-side-fallback" in reqs[0].headers.get("anthropic-beta", "")
+
+
+def test_openai_responses_replays_its_items_and_streams():
+    from mordecai.llm import make_backend
+
+    reasoning = {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "opaque"}
+    call = {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "case_add_ioc", "arguments": '{"value": "203.0.113.7"}'}
+    say = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Done."}]}
+    usage = {"input_tokens": 50, "output_tokens": 9, "input_tokens_details": {"cached_tokens": 40}}
+    answers = [[{"type": "response.completed", "response": {"status": "completed", "output": [reasoning, call], "usage": usage}}],
+               [{"type": "response.output_text.delta", "delta": "Do"}],  # the stream drops: the text so far is taken back
+               [{"type": "response.output_text.delta", "delta": "Done."},
+                {"type": "response.completed", "response": {"status": "completed", "output": [say], "usage": usage}}],
+               [{"type": "response.incomplete", "response": {"status": "incomplete", "output": [reasoning, call],
+                                                             "incomplete_details": {"reason": "max_output_tokens"}}}]]
+    bodies = []
+
+    def handler(req):
+        assert req.url.path == "/v1/responses"
+        bodies.append(json.loads(req.content))
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse_lines(answers[len(bodies) - 1]))
+
+    b = make_backend(ModelProfile(name="o", provider="openai_responses", model="m", base_url="http://llm.test/v1",
+                                  extra_body={"reasoning": {"effort": "low"}}))
+    b.client = httpx.AsyncClient(base_url="http://llm.test/v1", transport=httpx.MockTransport(handler))
+
+    async def go():
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(openai_compat.asyncio, "sleep", no_wait)
+            pieces, msgs = [], list(MSGS)
+            r = await b.chat(msgs, TOOLS, pieces.append)
+            assert [(c.id, c.arguments) for c in r.tool_calls] == [("call_1", {"value": "203.0.113.7"})]
+            assert r.usage == {"input": 50, "output": 9, "cached": 40}
+            msgs += [r.assistant_message, {"role": "tool", "tool_call_id": "call_1", "name": "case_add_ioc", "content": "ok"}]
+            assert (await b.chat(msgs, TOOLS, pieces.append)).text == "Done." and pieces == ["Do", None, "Done."]
+            msgs[2].pop("_native")  # after a compaction: rebuilt from the neutral form
+            cut = await b.chat(msgs, TOOLS, pieces.append)
+            assert cut.stop_reason == "length" and not cut.tool_calls and "_native" not in cut.assistant_message
+
+    async def no_wait(_):
+        return None
+
+    asyncio.run(go())
+    out = {"type": "function_call_output", "call_id": "call_1", "output": "ok"}
+    assert bodies[0]["instructions"] == "sys" and bodies[0]["store"] is False and bodies[0]["reasoning"] == {"effort": "low"}
+    assert bodies[2]["input"] == [{"role": "user", "content": "go"}, reasoning, call, out]
+    assert [i.get("type") for i in bodies[3]["input"]] == [None, "function_call", "function_call_output"]
+
+
+def test_gemini_thought_signature_is_sent_back():
+    sig = {"google": {"thought_signature": "opaque"}}
+    chunk = delta(tool_calls=[{"index": 0, "id": "c1", "extra_content": sig, "function": {"name": "case_add_ioc", "arguments": "{}"}}])
+    b = oa_backend(lambda req: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse_lines([chunk, "[DONE]"])))
+    r = asyncio.run(b.chat(MSGS, TOOLS, on_delta=lambda t: None))
+    assert r.assistant_message["tool_calls"][0]["extra_content"] == sig
+
+
+def test_gemini_gets_the_placeholder_for_calls_another_model_made():
+    sent = []
+
+    def answer(req):
+        sent.append(json.loads(req.content)["messages"])
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]})
+
+    def call(i, **kw):
+        return {"id": i, "type": "function", "function": {"name": "x", "arguments": "{}"}, **kw}
+
+    sig = {"google": {"thought_signature": "opaque"}}
+    msgs = [{"role": "user", "content": "go"}, {"role": "assistant", "content": None, "tool_calls": [call("a"), call("b")]},
+            {"role": "assistant", "content": None, "tool_calls": [call("c", extra_content=sig), call("d")]}]
+    before = json.dumps(msgs)
+    for url in ("https://generativelanguage.googleapis.com/v1beta/openai", "http://127.0.0.1:1/v1"):
+        b = oa_backend(answer)
+        b.profile.base_url = url
+        asyncio.run(b.chat(msgs, TOOLS))
+    google, other = sent
+    assert google[1]["tool_calls"][0]["extra_content"] == {"google": {"thought_signature": "skip_thought_signature_validator"}}
+    assert "extra_content" not in google[1]["tool_calls"][1]
+    assert google[2] == msgs[2]  # Gemini's own signature is left alone
+    assert other == msgs and json.dumps(msgs) == before
 
 
 # ---------------------------------------------------------------------------
