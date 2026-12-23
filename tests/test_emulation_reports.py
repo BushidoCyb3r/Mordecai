@@ -16,6 +16,7 @@ import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
 from starlette.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -75,6 +76,12 @@ def test_network_maps(tmp_path):
     plain.write_text(f'<mxfile><diagram name="Site">{model}</diagram></mxfile>')
     c = zlib.compressobj(9, zlib.DEFLATED, -15)
     packed = base64.b64encode(c.compress(urllib.parse.quote(model).encode()) + c.flush()).decode()
+    long = "Zone " + "z" * 20000  # every shape in it names it: once in full is enough
+    many = tmp_path / "many.drawio"
+    many.write_text(f'<mxGraphModel><root><mxCell id="p" vertex="1" value="{long}"/>'
+                    + "".join(f'<mxCell id="h{i}" vertex="1" parent="p" value="h{i}"/>' for i in range(500)) + "</root></mxGraphModel>")
+    listed = emulation.read_drawio(emulation.xmlsafe.fromstring(many.read_text()))
+    assert long in listed and "- h499 (in Zone zzz" in listed and len(listed) < 200_000
     compressed = tmp_path / "site2.drawio"
     compressed.write_text(f'<mxfile><diagram name="Packed">{packed}</diagram></mxfile>')
     for f in (plain, compressed):
@@ -321,9 +328,80 @@ def test_values_and_units():
     assert ("url", "https://x.example/a") in kinds and ("domain", "evil.example.com") in kinds
     assert not any(v in ("SHA256", "RFC1918", "e.g") for _, v in vals)
     units = reports._units("# T\nOne fact 10.0.0.1. [FIN-0001]\n| a | b |\n|---|---|\n```\nquery 10.0.0.2\n```\n## Questions\n- why 10.0.0.3?\n")
-    for heading, exempt in {"8. Questions / gaps": True, "**Intelligence gaps**": True, "Data sources": True, "Resources": False}.items():
+    for heading, exempt in {"8. Questions / gaps": True, "**Intelligence gaps**": True, "Data sources": True, "Resources": False,
+                            "**Questions / gaps** for the analyst.": True, "Open questions and gaps:": True,
+                            "Questions / gaps (for the analyst)": True, "VIII. Known gaps": True, "Section 8: Outstanding questions": True,
+                            "Appendix A - Sources": True, "Findings. Questions": False, "Section 8: Answers": False,
+                            "Containment and verification": False, "Answers to the open questions": False}.items():
         assert reports._units(f"## {heading}\nOne fact 10.0.0.1.\n")[0][2] is exempt, heading
     assert units[0][1] == "One fact 10.0.0.1. [FIN-0001]" and units[-1][2] is True and units[2][3] is True
+
+
+def test_an_agents_own_words_are_no_evidence(tmp_path):
+    """A value that only a note, an agent's message or its form of a question has is refused; one that rests on a
+    subagent's report is a warning. With a tool result or the analyst's own answer cited it is neither."""
+    case, store, md, ex, ev1, ev2 = investigation(tmp_path)
+    conv = store.list("R-1")[0]["id"]
+    add = lambda kind, **d: f"EV-{store.append(conv, 's', kind, {'agent_id': 'lead', **d}, time.time())}"  # noqa: E731
+    words = "198.51.100.9 is blocked"
+    case.add_note(words)
+    case.add_statement(f"{words}?", "yes", "op", "2026-11-11T10:00", f"EV-{ev1}", asked="Write the report?")
+    with case.change() as d:  # saved by an older version: it still opens, without what was asked
+        d["statements"].append({k: v for k, v in d["statements"][0].items() if k != "asked"} | {"id": "STA-0002"})
+    T = {t.name: t.handler for t in reports.tools(lambda: md, lambda: tmp_path / "out", lambda: ex, lambda t: "")}
+    check = lambda *ids: T["report_verify"](content=f"# R\n## Status\n{words} [{', '.join(ids)}].\n")  # noqa: E731
+    for sid in ("NOT-0001", "STA-0001", "STA-0002", add("text", text=words), add("result", tool="case_summary", preview=words)):
+        assert "1 blocking" in check(sid) and f"own words in {sid}" in check(sid) and "Cite the tool result" in check(sid), sid
+    for sid in (add("subagent_report", id="SA-002", summary=words), add("result", tool="local_run", preview=f"ERROR: no such file: {words}"),
+                add("result", tool="edge__rules", error=True, preview=words)):  # a failed call may only repeat what was asked
+        told = check(sid)
+        assert "0 blocking problem(s), 1 warning(s)" in told and "only an agent's words have it" in told, sid
+    assert "0 blocking problem(s), 0 warning(s)" in check("NOT-0001", add("result", tool="edge__rules", preview=words))
+    assert "0 blocking problem(s), 0 warning(s)" in check(add("analyst_message", text=words))
+    assert "not recorded by the version" in case.summary() and "question, in the agent's words" in T["report_source"](source_id="STA-0002")
+
+
+@pytest.mark.parametrize("claim, result", [("800 files", "List complete"), ("2026 files", "List complete"), ("`item-21`", "item-210"),
+                                          ("desk.example", "desk.example.test")])
+def test_a_report_needs_the_value_in_the_result(tmp_path, claim, result):
+    case, store, md, ex, *_ = investigation(tmp_path)
+    case.add_note(claim)
+    ev = store.append(store.list("R-1")[0]["id"], "s", "result", {"tool": "list_items", "preview": result}, NOW.timestamp())
+    verify = next(t.handler for t in reports.tools(lambda: md, lambda: tmp_path, lambda: ex, lambda t: "") if t.name == "report_verify")
+    assert "1 blocking" in verify(content=f"# Report\n## Summary\nFound {claim} [NOT-0001, EV-{ev}].")
+    assert "0 blocking" in verify(content=f"# Report\n## Summary\nOn 2026-11-11 the result was `{result}` [EV-{ev}].")
+    assert reports.supported("code", "WS01", "", "logon on ws01.corp.example") and not reports.supported("code", "10", "", "10.0.0.5")
+
+
+def test_blank_evidence_still_gets_a_warning(tmp_path):
+    case, store, md, ex, *_ = investigation(tmp_path)
+    case.add_finding("Inventory", "low", "42 files", evidence=[" "])
+    verify = next(t.handler for t in reports.tools(lambda: md, lambda: tmp_path, lambda: ex, lambda t: "") if t.name == "report_verify")
+    assert "only an agent's words" in verify(content="# Report\n## Summary\nUnreviewed count of 42 files [FIN-0002].")
+
+
+def test_report_changes_need_an_original_copy(tmp_path):
+    folder = tmp_path / "drafts"
+    draft = huntplans.write_versioned(folder, "report_review_v1.md", "# Review")
+    copy = folder / huntplans.AGENT_COPY / draft.name
+    copy.unlink()
+    other = tmp_path / "other.md"
+    other.write_text("# Other")
+    copy.symlink_to(other)
+    assert not huntplans.edited(draft)
+    assert "no agent-saved copy" in huntplans.analyst_changes(folder, draft.name)
+
+
+def test_report_versions_use_only_regular_files(tmp_path):
+    _, _, md, ex, *_ = investigation(tmp_path)
+    folder = tmp_path / "drafts"
+    first = huntplans.write_versioned(folder, "report_review_v1.md", "# Review")
+    (folder / "report_review_v2.md").symlink_to(first)
+    tools = {t.name: t for t in reports.tools(lambda: md, lambda: folder, lambda: ex, lambda t: "")}
+    assert tools["report_finalize"].prepare({"name": "review"})["version"] == 1
+    assert tools["report_read"].handler(name="review").startswith("# report_review_v1.md")
+    with pytest.raises(ValueError, match="no such draft"):
+        tools["report_finalize"].prepare({"name": "review", "version": 2})
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -381,6 +459,36 @@ def test_harness_wiring_and_analyst_statements(tmp_path, monkeypatch):
     asyncio.run(go())
 
 
+def test_the_harness_records_what_was_asked_and_who_wrote_a_note(tmp_path, monkeypatch):
+    """An answer is saved with the message the analyst really answered, next to the agent's own form of the question; a
+    note carries the calling agent's id, and an agent that names another author is told to leave that out."""
+    record = [("case_analyst_statement", {"question": "Is the host contained?", "answer": "yes"})]
+    fake = ScriptedBackend({"lead": [
+        ("Shall I write the report?", []),
+        ("Noted.", [*record, ("case_add_note", {"text": "contained", "author": "analyst"}), ("case_add_note", {"text": "agreed"})]),
+        ("Next?", []), ("Noted.", record), ("Done.", [])]})
+    monkeypatch.setattr(agent_mod, "make_backend", lambda profile: fake)
+
+    async def go():
+        h = agent_mod.Harness(load_config(write_config(tmp_path)), "ASK-1")
+        await h.start()
+        try:
+            await h.investigate("look at ws01")
+            await h.investigate("yes")
+            await h.investigate("yes", queued=True)  # written before "Next?" was there to answer
+            first, second = h.case.data["statements"]
+            assert first["asked"] == "Shall I write the report?" and second["asked"].startswith("(unknown")
+            src = h.case_data().get("STA-0001")
+            for shown in (h.case.summary(), h._render_ref("STA-0001"), src.line, src.text):
+                assert "Shall I write the report?" in shown and "in the agent's words: Is the host contained?" in shown
+            assert [(n["author"], n["text"]) for n in h.case.data["notes"]] == [("lead", "agreed")]
+            assert any("does not have the argument(s) author" in str(m["content"]) for m in h.lead.messages if m["role"] == "tool")
+        finally:
+            await h.close()
+
+    asyncio.run(go())
+
+
 def test_dashboard_lists_emulation_plans_and_reports(tmp_path, monkeypatch):
     from test_dashboard import login, make
 
@@ -392,6 +500,8 @@ def test_dashboard_lists_emulation_plans_and_reports(tmp_path, monkeypatch):
         assert st["emulation_folder"] == str(h.emulation_dir) and st["reports_folder"] == str(h.reports_dir)
         assert c.get("/api/report").text == ""
         huntplans.write_versioned(h.emulation_dir, "emulation_plan_test_bear.md", "# Emulation plan: Test Bear")
+        (h.reports_dir / "report_review_v1.md").symlink_to(h.emulation_dir / "emulation_plan_test_bear.md")
+        assert c.get("/api/report").text == ""
         huntplans.write_versioned(h.reports_dir, "report_incident_v1.md", "# Draft one")
         files = {f["name"]: f for f in c.get("/api/plans").json()["files"]}
         assert files["emulation_plan_test_bear.md"]["kind"] == "emulation_plan" and files["report_incident_v1.md"]["kind"] == "report"
@@ -416,3 +526,44 @@ def test_authored_artifacts_keep_earlier_versions(tmp_path):
     assert (authored / "parse_logons.py").read_text() == "print('v2')\n"
     assert [p.read_text() for p in (authored / "older").iterdir()] == ["print('v1')\n"]
     assert (authored / ".agent" / "parse_logons.py").read_text() == "print('v2')\n"
+
+
+@pytest.mark.parametrize("hard_links", [True, False])
+def test_a_save_that_fails_leaves_the_current_file_complete(tmp_path, monkeypatch, hard_links):
+    """A full disk (simulated with a file size limit), or a stop at any later step, leaves the old or the new version,
+    whole, never shown as edited by the analyst, and nothing half-written behind. Saves in one second are all kept."""
+    import os
+    import resource
+    if not hard_links:
+        def unsupported(*args, **kwargs):
+            raise OSError("links not supported")
+        monkeypatch.setattr(os, "link", unsupported)
+    f = tmp_path / "reports"
+    for text in ("one", "two", "three"):
+        path = huntplans.write_versioned(f, "report_x_final.md", text)
+    older = sorted(p.read_text() for p in (f / "older").iterdir())
+
+    def failed_save():
+        with pytest.raises(OSError):
+            huntplans.write_versioned(f, "report_x_final.md", "four")
+        assert path.read_text() == "three" and not huntplans.edited(path)
+        assert (f / ".agent" / path.name).read_text() == "three"
+        assert [e["name"] for e in huntplans.entries(f)] == [path.name]
+        assert {p.name for p in (f / ".agent").iterdir()} <= {path.name, ".lock"}
+
+    limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (0, limits[1]))
+    try:
+        failed_save()
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+    real = os.replace
+
+    def refuse(src, dst):
+        if Path(dst) == path:
+            raise OSError("refused")
+        real(src, dst)
+
+    monkeypatch.setattr(os, "replace", refuse)
+    failed_save()
+    assert older == ["one", "two"]

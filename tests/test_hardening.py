@@ -71,6 +71,18 @@ def test_local_run_tiers_for_static_parsers(tmp_path):
     for b in ("oledump.py", "pdfid.py", "pdf-parser.py", "diec", "densityscout"):
         t, why = tier(b)
         assert t == "approve" and "--plugins" in why, b
+    assert tier("mactime")[0] == "approve"  # asked every time, like the Velociraptor admin actions
+
+
+def test_mactime_needs_approval_with_an_older_policy(tmp_path, monkeypatch):
+    path = tmp_path / "policy.yaml"
+    path.write_text("rules:\n  - {match: local_run, tier: notify, args: {binary: [fls, mactime, timeline]}}\n")
+    g = PolicyGate(path, AuditLog(tmp_path / "audit.jsonl", "op"), None)
+    program = _fake_bin(tmp_path, monkeypatch, "mactime-sleuthkit", "")
+    (program.parent / "timeline").symlink_to(program)
+    for name in ("mactime", "timeline"):
+        assert g.classify("local_run", {"binary": name})[0] == "approve"
+    assert g.classify("local_run", {"binary": "fls"})[0] == "notify"
 
 
 def test_pytest_never_collects_agent_written_code():
@@ -264,10 +276,36 @@ def test_local_run_never_runs_exiftool(monkeypatch, tmp_path):
     assert gate(tmp_path, []).classify("local_run", {"binary": "exiftool", "args": []})[0] == "approve"
 
 
+def test_local_run_accepts_only_the_reading_options_of_mactime(monkeypatch, tmp_path):
+    """mactime's -p, -g and -i can run code or overwrite files, so local_run refuses them in code, whatever the policy
+    says and under any name that leads to mactime. The options that only read and print, and a date range, still run."""
+    from mordecai.case import Case
+    from mordecai.tools.forensics import Forensics
+
+    real = _fake_bin(tmp_path, monkeypatch, "mactime-sleuthkit", '#!/bin/sh\nprintf "%s\\n" "$@"\n')  # echoes its arguments
+    for name in ("mactime", "timeline"):
+        (real.parent / name).symlink_to(real)
+    (tmp_path / "evidence").mkdir()
+    f = Forensics({"allowed_binaries": ["mactime", "timeline", str(real)]}, [tmp_path / "evidence"],
+                  Case(tmp_path / "cases", "MAC-1"))
+    body = ["-b", "body.txt"]
+    for binary in ("mactime", "timeline", str(real)):
+        for bad in (["-p", "names"], ["-g", "names"], ["-i", "day", "index.txt"], ["-pnames"], ["-dp", "names"], ["-p\n", "names"],
+                    ["-d", "-d", "-g", "names"], ["2026-01-01", "-p", "names"], ["--", "-p", "names"], ["-p"], ["--help"]):
+            out = asyncio.run(f.run(binary, [*body, *bad]))
+            assert out.startswith("ERROR: local_run never runs mactime") and "local_read_file" in out, (binary, bad, out)
+        for name in (" /etc/hostname", "body.txt ", "&0", "-"):  # mactime would open something else than the jail checks
+            assert asyncio.run(f.run(binary, ["-b", name])).startswith("ERROR: local_run never runs mactime"), name
+        for good in ([*body, "-d"], [*body, "-y", "-m", "-h"], ["-V"], [*body, "-z", "UTC"], [*body, "-z", "America/New_York"],
+                     [*body, "2026-01-01..2026-02-01"], [*body, "-d", "2026-01-01"], ["-b", "./-odd & name|", "-d"]):
+            assert asyncio.run(f.run(binary, good)).splitlines() == good
+
+
 def test_local_run_keeps_argument_paths_in_the_jail(monkeypatch, tmp_path):
     """Paths in local_run arguments are checked however they are written: absolute, relative to the working directory
     (the case artifacts folder), after = in an option or a name=value argument, or attached to a short option. A path
-    that does not exist yet (an output) may only be created in the artifacts folder, never in the evidence."""
+    that does not exist yet (an output) may only be created in the artifacts folder, never in the evidence. Of the case
+    folder a program gets only the artifacts: not the case's own records, by any path or link."""
     from mordecai.case import Case
     from mordecai.tools.forensics import Forensics
 
@@ -288,9 +326,87 @@ def test_local_run_keeps_argument_paths_in_the_jail(monkeypatch, tmp_path):
                 [str(ev / "new_output")]):
         with pytest.raises(PermissionError):
             run(*bad)
+    (case.dir / "audit.jsonl").write_text("{}\n")
+    (case.artifacts / "timeline.csv").write_text("a,b\n")
+    (case.artifacts / "link").symlink_to("../audit.jsonl")
+    (ev / "up").symlink_to(case.dir)
+    for own in ("../case.json", "../CASE.JSON", str(case.dir / "audit.jsonl"), str(case.dir), "..", "../transcripts", "link", "./link",
+                str(ev / "up" / "case.json")):
+        for bad in ([own], ["-o", own], ["--out=" + own], ["-o" + own]):
+            with pytest.raises(PermissionError):
+                run(*bad)
+    assert run("timeline.csv", "./timeline.csv", str(case.artifacts / "timeline.csv")).split()[:2] == ["timeline.csv", "./timeline.csv"]
     assert run("-o", "63", str(ev / "disk.img")).split() == ["-o", "63", str(ev / "disk.img")]
     assert up + "evidence/disk.img" in run(up + "evidence/disk.img")  # relative, into an evidence root
     assert run("--out=results/run1", "-f", "ntfs").split() == ["--out=results/run1", "-f", "ntfs"]  # new output
+
+
+@pytest.mark.parametrize("binary, args", [
+    ("summary", ["--output", "summary.txt"]), ("summary", ["--out=summary.txt"]),
+    ("summary", ["-osummary.txt"]), ("summary", ["--output-file", "./summary.txt"]),
+    ("summary", ["--output", "link"]), ("summary", ["--output", "evidence"]),
+    ("densityscout", ["-o", "summary.txt"]), ("pdf-parser.py", ["-d", "summary.txt"]),
+    ("evtxexport", ["-l", "summary.txt"]), ("bulk_extractor", ["-o", "results"]),
+    ("tsk_recover", ["image", "results"]),
+])
+def test_local_run_requires_a_new_output(monkeypatch, tmp_path, binary, args):
+    from mordecai.case import Case
+    from mordecai.tools.forensics import Forensics
+
+    program = _fake_bin(tmp_path, monkeypatch, binary, '#!/bin/sh\necho started\n')
+    (program.parent / "reader").symlink_to(program)
+    case = Case(tmp_path / "cases", "OUTPUT-1")
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    (evidence / "input.txt").write_text("original")
+    (case.artifacts / "summary.txt").write_text("first")
+    (case.artifacts / "link").symlink_to("summary.txt")
+    (case.artifacts / "results").mkdir()
+    f = Forensics({"allowed_binaries": [binary, "reader"]}, [evidence], case)
+    args = [str(evidence / "input.txt") if a == "evidence" else a for a in args]
+    for name in (binary, "reader"):
+        with pytest.raises(PermissionError, match="output"):
+            asyncio.run(f.run(name, args))
+    fresh = [a.replace("summary.txt", "new.txt") for a in args] if len(args) == 1 else [*args[:-1], "new.txt"]
+    assert asyncio.run(f.run("reader", fresh)).strip() == "started"
+
+
+@pytest.mark.parametrize("binary, args", [("oledump.py", ["-s", "3", "--dump", "in"]), ("pdf-parser.py", ["-o", "5", "-w", "in"]),
+                                          ("bulk_extractor", ["-w", "in", "-o", "new", "in"]), ("fls", ["-o", "in"])])
+def test_local_run_takes_an_existing_file_as_input(monkeypatch, tmp_path, binary, args):
+    from mordecai.case import Case
+    from mordecai.tools.forensics import Forensics
+
+    _fake_bin(tmp_path, monkeypatch, binary, "#!/bin/sh\necho started\n")
+    case = Case(tmp_path / "cases", "INPUT-1")
+    (case.artifacts / "in").write_text("x")
+    assert asyncio.run(Forensics({"allowed_binaries": [binary]}, [], case).run(binary, args)).strip() == "started"
+
+
+def test_local_run_checks_concurrent_outputs_before_start(monkeypatch, tmp_path):
+    from mordecai.case import Case
+    from mordecai.tools.forensics import Forensics
+
+    _fake_bin(tmp_path, monkeypatch, "summary", "")
+    case = Case(tmp_path / "cases", "OUTPUT-2")
+    runners = [Forensics({"allowed_binaries": ["summary"]}, [], case) for _ in range(2)]
+    started = []
+
+    async def save(self, argv, timeout, cwd):
+        started.append(argv[-1])
+        await asyncio.sleep(0.05)
+        (cwd / argv[-1]).write_text("done")
+        return "ok"
+
+    monkeypatch.setattr(Forensics, "_run", save)
+
+    async def go():
+        replies = await asyncio.gather(*(f.run("summary", ["--output", name]) for f, name in
+                                         zip(runners, ["summary.txt", "./summary.txt"])), return_exceptions=True)
+        assert len(started) == 1 and replies.count("ok") == 1
+        assert any(isinstance(r, PermissionError) for r in replies)
+
+    asyncio.run(go())
 
 
 def test_protected_assets_escalate_auto_calls_that_can_act_on_them(tmp_path):
@@ -426,6 +542,42 @@ def test_calls_that_name_no_target_are_flagged_under_scope(tmp_path):
     assert d.allowed and "SCOPE NOT CHECKED" not in why
 
 
+def test_an_argument_the_tool_does_not_have_is_refused_before_the_policy(tmp_path):
+    """The policy and the analyst only see arguments the tool has, so a call reads as limited to a host only when the tool
+    limits it. The agent is told what the tool accepts; it is not an analyst's denial. A tool that says it takes any
+    argument gets them."""
+    from mordecai.llm.base import ToolCall
+    from mordecai.tools.registry import Tool, ToolExecutor, ToolRegistry
+    asked: list[str] = []
+    ran: list[dict] = []
+    g = gate(tmp_path, asked)
+    reg = ToolRegistry()
+
+    def add(name, params, **kw):
+        reg.add(Tool(name, "", params, lambda **a: ran.append(a) or "ok", "velociraptor", **kw))
+
+    hunt = {"artifact": "Windows.System.Pslist", "description": "x"}
+    props = {k: {"type": "string"} for k in ("artifact", "description", "include_labels")}
+    add("velociraptor__create_hunt", {"type": "object", "properties": props})  # as a connector lists it
+    add("velociraptor__run_server_vql", {"type": "object"}, prepare=lambda a: {**a, "added": 1})
+    add("velociraptor__open", {"type": "object", "properties": {}, "additionalProperties": {}})
+    ex = ToolExecutor(reg, g, g.audit, tmp_path / "spill", 1000)
+
+    def run(tool, args):
+        return asyncio.run(ex.execute(ToolCall("c", f"velociraptor__{tool}", args), "incident_responder", "", reg.specs()))
+
+    out, err = run("create_hunt", {**hunt, "client_id": "C.1111111111111111"})
+    assert err and "client_id" in out and "accepts: artifact, description, include_labels" in out
+    out, err = run("run_server_vql", {"host": "10.1.2.3"})
+    assert err and "host" in out and "accepts: no arguments" in out
+    assert "not a JSON object" in run("create_hunt", [hunt])[0]
+    assert not asked and not ran and not ex.denials and "tool_unknown_arguments" in (tmp_path / "a.jsonl").read_text()
+    assert "include_labels" in run("create_hunt", hunt)[0] and not ran  # corrected: the scope check decides
+    assert not run("create_hunt", {**hunt, "include_labels": ["in-scope"]})[1] and "SCOPE NOT CHECKED" in asked[-1]
+    assert not run("run_server_vql", {})[1] and ran[-1] == {"added": 1}  # what prepare adds is not the agent's
+    assert not run("open", {"anything": 1})[1] and ran[-1] == {"anything": 1}
+
+
 def test_audit_log_detects_cut_and_rewritten_records(tmp_path):
     """The chain shows edits inside the log; the signed head also shows records cut off the end, a rewritten file, a
     deleted head and changes made between two writes. A log from before signed heads still verifies."""
@@ -500,6 +652,66 @@ def test_yara_rules_must_come_from_the_rules_dir_or_the_jail(tmp_path):
     for bad in ("/", str(tmp_path / "elsewhere.yar"), str(Path.home())):
         with pytest.raises(PermissionError):
             asyncio.run(f.yara_scan(str(ev / "sample.bin"), bad))
+
+
+def test_yara_include_only_in_the_configured_rules_folder(tmp_path, monkeypatch):
+    """An include makes YARA read any file on this host, so only the analyst's own rule files may use it, not one from
+    an agent or the evidence. The word in a rule's text is no include. Same for the program and for yara-python, and
+    YARA gets the text that was checked even when a parallel call saves the file again."""
+    import types
+
+    from mordecai.case import Case
+    from mordecai.tools.forensics import Forensics
+
+    ev, rules, sent = tmp_path / "evidence", tmp_path / "rules", tmp_path / "sent"
+    ev.mkdir()
+    rules.mkdir()
+    (ev / "a.bin").write_bytes(b"x")
+    (tmp_path / "outside.yar").write_text("rule outside { condition: true }")
+    include = f'include "{tmp_path / "outside.yar"}"'
+    f = Forensics({"yara_rules_dir": str(rules)}, [ev], Case(tmp_path / "cases", "YARA-3"))
+    mine = ev / "r.yar"
+
+    def scan(rule_path=mine):
+        sent.write_text("")
+        try:
+            return asyncio.run(f.yara_scan(str(ev / "a.bin"), str(rule_path))) + sent.read_text()
+        except PermissionError as e:  # the yara-python path: one refused file stops the scan, as a broken one does
+            return f"ERROR: {e}"
+
+    def compile_(filepaths):
+        for p in filepaths.values():
+            sent.write_text(sent.read_text() + Path(p).read_text())
+        return types.SimpleNamespace(match=lambda path, timeout=60: [])
+
+    # stands in for the program: prints the rule file it was given, after another call has saved that file again
+    _fake_bin(tmp_path, monkeypatch, "yara", f"#!/bin/sh\n[ -f '{mine}' ] && echo CHANGED > '{mine}'\ncat \"$3\"\n")
+    monkeypatch.setitem(sys.modules, "yara", types.SimpleNamespace(compile=compile_))
+    for binary in ("yara", "no-such-yara"):
+        f.bin["yara"] = binary
+        for text in (include, include.replace(" ", " \t"), "rule a { condition: true } " + include,
+                     "rule a { condition:\n" + include + "\n}", "rule a { condition: 0xf" + include + " }"):
+            mine.write_text(text)
+            out = scan()
+            assert out.startswith("ERROR: r.yar was not run: line ") and "yara_rules_dir" in out, (binary, text, out)
+        for text in ('$a = "#include \\"x.h\\""', '$a = "include <x.h>"', "$a = /include\\s+[\"']/", "// include x.yar",
+                     '/* include */ $a = "x"'):
+            mine.write_text(text)
+            assert text in scan(), (binary, text)
+        mine.unlink()
+        (ev / "link.yar").symlink_to(tmp_path / "outside.yar")  # an extracted archive keeps the host's links
+        assert "link.yar was not run: it is a link" in scan(ev)
+        (ev / "link.yar").unlink()
+        (rules / "index.yar").write_text(include)
+        assert include in scan(rules) and include in scan(rules / "index.yar") and include in scan("")
+        (rules / "index.yar").unlink()
+        (rules / "own.yar").symlink_to(tmp_path / "outside.yar")  # the analyst's link to their own rules
+        assert "rule outside" in scan(rules)
+        (rules / "own.yar").unlink()
+        mine.write_text(include)
+        (rules / "case.yar").symlink_to(mine)  # a link in the rules folder to a file agents can write
+        assert "case.yar was not run: line 1 has an include" in scan(rules)
+        (rules / "case.yar").unlink()
 
 
 def test_yara_folder_scans_do_not_follow_symlinks(tmp_path, monkeypatch):

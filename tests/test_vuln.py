@@ -62,7 +62,7 @@ def test_vuln_assessor_needs_approval_for_everything(tmp_path, monkeypatch):
                  ("Done.", [])],
         VA: [("Reading first.", [("case_summary", {}), ("memory_search", {"query": "web servers"})]),
              ("Toolkit.", [("vuln_environment", {})]),
-             ("Note.", [("case_add_note", {"note": "scan window agreed"})]),
+             ("Note.", [("case_add_note", {"text": "scan window agreed"})]),
              ("Report.", [REPORT])],
     }
     h, out, asked = run_investigation(tmp_path, monkeypatch, scripts)
@@ -81,7 +81,7 @@ def test_vuln_assessor_needs_approval_for_everything(tmp_path, monkeypatch):
 def test_denied_actions_do_not_run(tmp_path, monkeypatch):
     scripts = {
         "lead": [("Start.", [("subagent_spawn", {"expert": "vuln_assessor", "task": "assess"})]), ("Done.", [])],
-        VA: [("Read.", [("case_add_note", {"note": "should not be written"})]), ("Report.", [REPORT])],
+        VA: [("Read.", [("case_add_note", {"text": "should not be written"})]), ("Report.", [REPORT])],
     }
     h, _, asked = run_investigation(tmp_path, monkeypatch, scripts, decide=lambda tool, args: tool != "case_add_note")
     sa = next(iter(h.subagents.values()))

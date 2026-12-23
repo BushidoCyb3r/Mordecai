@@ -26,6 +26,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .utf8 import clean
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS conversations (
   id TEXT PRIMARY KEY, case_id TEXT NOT NULL, title TEXT NOT NULL DEFAULT '',
@@ -93,10 +95,9 @@ class ChatStore:
     # ---- conversations -----------------------------------------------------------
     def create(self, case_id: str, title: str = "") -> dict[str, Any]:
         cid = "conv-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
-        with self._lock:
+        with self._lock, self.db:
             self.db.execute("INSERT INTO conversations(id, case_id, title, created, updated) VALUES (?,?,?,?,?)",
                             (cid, case_id, title[:200], _now(), _now()))
-            self.db.commit()
         return self.get(cid)  # type: ignore[return-value]
 
     def get(self, conv_id: str) -> dict[str, Any] | None:
@@ -116,28 +117,25 @@ class ChatStore:
             return [dict(r) for r in self.db.execute(sql, ((case_id,) if case_id else ()) + (limit,)).fetchall()]
 
     def rename(self, conv_id: str, title: str) -> bool:
-        with self._lock:
+        with self._lock, self.db:
             n = self.db.execute("UPDATE conversations SET title=? WHERE id=?", (title[:200], conv_id)).rowcount
-            self.db.commit()
         return bool(n)
 
     def delete(self, conv_id: str) -> bool:
-        with self._lock:
+        with self._lock, self.db:
             n = self.db.execute("DELETE FROM conversations WHERE id=?", (conv_id,)).rowcount
             self.db.execute("DELETE FROM events WHERE conversation_id=?", (conv_id,))
             self.db.execute("DELETE FROM agent_states WHERE conversation_id=?", (conv_id,))
             self.db.execute("DELETE FROM operations WHERE conversation_id=?", (conv_id,))
             self.db.execute("DELETE FROM approvals WHERE conversation_id=?", (conv_id,))
-            self.db.commit()
         return bool(n)
 
     # ---- events (the feed) ---------------------------------------------------------
     def append(self, conv_id: str, session: str, kind: str, data: dict[str, Any], ts: float) -> int:
-        with self._lock:
+        with self._lock, self.db:
             cur = self.db.execute("INSERT INTO events(conversation_id, session, ts, kind, data) VALUES (?,?,?,?,?)",
                                   (conv_id, session, ts, kind, json.dumps(data, default=str)))
             self.db.execute("UPDATE conversations SET updated=? WHERE id=?", (_now(), conv_id))
-            self.db.commit()
             return int(cur.lastrowid)
 
     def events(self, conv_id: str, limit: int | None = None) -> list[dict[str, Any]]:
@@ -145,28 +143,28 @@ class ChatStore:
         sql = "SELECT * FROM events WHERE conversation_id=? ORDER BY id DESC" + (" LIMIT ?" if limit else "")
         with self._lock:
             rows = self.db.execute(sql, (conv_id, limit) if limit else (conv_id,)).fetchall()
-        return [{"id": r["id"], "session": r["session"], "ts": r["ts"], "kind": r["kind"], "data": json.loads(r["data"])}
+        return [{"id": r["id"], "session": r["session"], "ts": r["ts"], "kind": r["kind"], "data": clean(json.loads(r["data"]))}
                 for r in reversed(rows)]
 
     def event(self, event_id: int) -> dict[str, Any] | None:
         with self._lock:
             r = self.db.execute("SELECT * FROM events WHERE id=?", (event_id,)).fetchone()
         return {"id": r["id"], "conversation_id": r["conversation_id"], "ts": r["ts"], "kind": r["kind"],
-                "data": json.loads(r["data"])} if r else None
+                "data": clean(json.loads(r["data"]))} if r else None
 
     def events_of(self, conv_id: str, kind: str) -> list[dict[str, Any]]:
         """Every event of this kind in the conversation, oldest first (e.g. its subagent reports)."""
         with self._lock:
             rows = self.db.execute("SELECT * FROM events WHERE conversation_id=? AND kind=? ORDER BY id",
                                    (conv_id, kind)).fetchall()
-        return [{"id": r["id"], "ts": r["ts"], "kind": r["kind"], "data": json.loads(r["data"])} for r in rows]
+        return [{"id": r["id"], "ts": r["ts"], "kind": r["kind"], "data": clean(json.loads(r["data"]))} for r in rows]
 
     def first_event(self, conv_id: str, kind: str) -> dict[str, Any] | None:
         """The earliest event of this kind in the conversation (e.g. the one that put it under the approval gate)."""
         with self._lock:
             r = self.db.execute("SELECT * FROM events WHERE conversation_id=? AND kind=? ORDER BY id LIMIT 1",
                                 (conv_id, kind)).fetchone()
-        return {"id": r["id"], "ts": r["ts"], "kind": r["kind"], "data": json.loads(r["data"])} if r else None
+        return {"id": r["id"], "ts": r["ts"], "kind": r["kind"], "data": clean(json.loads(r["data"]))} if r else None
 
     def count(self, conv_id: str) -> int:
         with self._lock:
@@ -196,7 +194,7 @@ class ChatStore:
     def load_agents(self, conv_id: str) -> dict[str, dict[str, Any]]:
         with self._lock:
             rows = self.db.execute("SELECT agent_key, state, updated FROM agent_states WHERE conversation_id=?", (conv_id,)).fetchall()
-        return {r["agent_key"]: {**json.loads(r["state"]), "_revision": r["updated"]} for r in rows}
+        return {r["agent_key"]: {**clean(json.loads(r["state"])), "_revision": r["updated"]} for r in rows}
 
     # ---- operations ---------------------------------------------------------------------
     def op_create(self, conv_id: str, kind: str, label: str, playbook: str, pid: int, started: float) -> dict[str, Any]:
@@ -246,23 +244,21 @@ class ChatStore:
 
     # ---- approvals -------------------------------------------------------------------------
     def approval_add(self, row: dict[str, Any]) -> None:
-        with self._lock:
+        with self._lock, self.db:
             self.db.execute("INSERT INTO approvals(id, conversation_id, operation_id, agent_id, call_key, tool, arguments, "
                             "rationale, why, requested, status) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                             (row["id"], row["conversation_id"], row.get("operation_id", ""), row.get("agent_id", ""),
                              row.get("call_key", ""), row["tool"], json.dumps(row.get("arguments") or {}, default=str),
                              str(row.get("rationale") or "")[:20000], str(row.get("why") or "")[:2000], row["requested"],
                              row.get("status", "pending")))
-            self.db.commit()
 
     def approval_update(self, aid: str, **fields: Any) -> None:
         cols = [k for k in fields if k in ("status", "note", "decided_by", "decided", "operation_id")]
         if not cols:
             return
-        with self._lock:
+        with self._lock, self.db:
             self.db.execute(f"UPDATE approvals SET {', '.join(f'{k}=?' for k in cols)} WHERE id=?",
                             (*[fields[k] for k in cols], aid))
-            self.db.commit()
 
     def approvals(self, conv_id: str, statuses: tuple[str, ...], operation_id: str | None = None) -> list[dict[str, Any]]:
         sql = (f"SELECT * FROM approvals WHERE conversation_id=? AND status IN ({','.join('?' * len(statuses))})"
@@ -272,18 +268,18 @@ class ChatStore:
             rows = self.db.execute(sql, args).fetchall()
         return [_approval(r) for r in rows]
 
-    def approval_for_call(self, conv_id: str, call_key: str) -> dict[str, Any] | None:
+    def approval_for_call(self, conv_id: str, operation_id: str, call_key: str) -> dict[str, Any] | None:
         """The approval still open for this exact tool call (same agent, call id, tool and arguments), if any."""
         if not call_key:
             return None
         with self._lock:
-            r = self.db.execute("SELECT * FROM approvals WHERE conversation_id=? AND call_key=? AND status IN "
+            r = self.db.execute("SELECT * FROM approvals WHERE conversation_id=? AND operation_id=? AND call_key=? AND status IN "
                                 "('pending','approved_later','denied_later') ORDER BY requested DESC LIMIT 1",
-                                (conv_id, call_key)).fetchone()
+                                (conv_id, operation_id, call_key)).fetchone()
         return _approval(r) if r else None
 
 
 def _approval(r: sqlite3.Row) -> dict[str, Any]:
     d = dict(r)
-    d["arguments"] = json.loads(d["arguments"] or "{}")
+    d["arguments"] = clean(json.loads(d["arguments"] or "{}"))
     return d

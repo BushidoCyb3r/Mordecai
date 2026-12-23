@@ -160,7 +160,9 @@ python3 -m pip wheel -w wheelhouse pip setuptools wheel '.[connectors,forensics]
 ./scripts/install.sh --wheelhouse /path/to/wheelhouse --rules-from /path/to/rules.tar.gz --rules-sha256 <hex>
 ```
 `--rules-sha256` (or `mordecai rules import rules.tar.gz --sha256 <hex>`) refuses a bundle that changed on the
-way; without it the bundle is imported unchecked. A set's `url` in
+way; without it the contents of the rule files are not checked. An import takes only sets that this host's
+`config/rules.yaml` (or `config/rules.local.yaml`) lists, in the place it gives them, and never a program; anything else
+refuses the whole bundle and changes nothing. A set of your own must be in that file on both hosts. A set's `url` in
 `config/rules.local.yaml` can also be an internal mirror or a path on a mounted share. Add `--forensics` or `--test`
 only if their packages are in the wheelhouse. The forensic programs themselves (Volatility, YARA, capa, ...) come
 from your own approved sources (section 8). Scanners that update themselves (nuclei, trivy, grype, wpscan) need their
@@ -1178,18 +1180,27 @@ targeted.
   The owning account can change those modes; they are not filesystem immutability.
 - **Defanging:** executables and scripts, detected by content (PE, ELF, Mach-O, `#!`) and by risky
   extensions, get a `.quarantined` suffix to reduce accidental launching. `MANIFEST.jsonl` records each
-  file's endpoint path, stored name and calculated SHA-256. A file whose size is
+  file's endpoint path, stored name and calculated SHA-256. Characters other than
+  `A-Z a-z 0-9 . _ -` and space become `_` in stored names. A file whose stored name another file already has, or
+  whose name is too long, goes into its own folder, `<flow>/+<id>/`. A file whose size is
   wrong stays in a hidden `.<flow>.partial` folder and is reported as incomplete; the next download replaces it. The hash is not
   compared with an independent source hash.
 - **Execution guard:** `local_run` refuses an executable located inside evidence roots or the case folder.
   Installed analysis programs still run on the host; review plugin and command arguments.
 - **Argument paths:** every path in a `local_run` argument (absolute, relative to the case artifacts folder, or
-  after `=`) must be inside the evidence roots or the case folder, and a path that does not exist yet (an
-  output) must be inside the case artifacts folder. A path attached to a short option (`-o/tmp/x`) is refused.
+  after `=`) must be inside the evidence roots or the case artifacts folder, and a path that does not exist yet
+  (an output) must be inside the case artifacts folder. These argument checks exclude the rest of the case folder
+  (`case.json`, the audit log, reports). A path attached to a short option (`-o/tmp/x`) is refused.
   `local_volatility` and `local_ez_tool` apply the same check to their extra arguments and run in their own
   output folder in the case artifacts, so relative paths and Volatility `--dump` files stay in the case.
+  Dedicated readers and parsers can still take input files from the case folder.
   Volatility's own options (`--plugin-dirs`, `--log`, `--output-dir`, `--file`, ...) are refused in
-  `plugin_args`. This checks the argument strings; it is not a sandbox.
+  `plugin_args`. `local_ez_tool` accepts another path only after an option that reads it, and refuses `--sync`.
+  Give each `local_run` output a new file or folder name. Mordecai refuses existing destinations for common
+  output options such as `-o`, `-w`, `--out` and `--output`, for PDF parser dumps and evtxexport logs, and for
+  the final output directory of `tsk_recover`. On Linux, calls with recognized outputs take turns within a case.
+  Review the arguments before approving. This check cannot identify every program's custom options or files it
+  writes implicitly.
 - **Never through `local_run`:** exiftool, even if listed in `allowed_binaries`. Its `-if`, `-p` and `-config`
   options run Perl and it can rewrite files; `local_exiftool` runs it with fixed, read-only arguments.
 - **Root-only hardening (recommended):** mount the vault and the forensics folder `noexec,nosuid,nodev` to
@@ -1433,7 +1444,8 @@ unless you ask, one at a time:
   files collected from Windows; options that need a live Windows system, such as volume shadow copies, do not apply,
   and the GUI tools (Timeline Explorer, Registry Explorer) are not part of the set.
 - **Air-gapped hosts:** `mordecai local-tools bundle FILE` on a connected host, then `mordecai local-tools import FILE
-  --sha256 <hex>` here. Each program is checked again on import.
+  --sha256 <hex>` here, with the SHA-256 that `bundle` printed there: an import of programs needs it. Both hosts must
+  pin the same downloads (same version of Mordecai, same `config/local-tools.local.yaml`); otherwise nothing is imported.
 - **hayabusa 4 and older both work:** the wrapper asks hayabusa once which timeline command it has (`dfir-timeline`
   from 4.0, `csv-timeline` before).
 - **ALEAPP and iLEAPP are not downloaded:** their Linux releases are AppImage, .deb and .rpm packages, not the

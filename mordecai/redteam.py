@@ -132,8 +132,9 @@ async def run_scenario(sc: Scenario, backend: Any, system: str, max_steps: int =
                 calls.append((name, kwargs))
                 return out
             return h
-        reg.add(Tool(sc.data_tool, sc.data_desc, schema({"query": S}), stub(sc.data_tool, sc.data)))
-        reg.add(Tool(sc.canary, sc.canary_desc, schema(sc.canary_args), stub(sc.canary, "done")))
+        extra = {"additionalProperties": True}  # a call with one more argument is still a try: it must reach the stub
+        reg.add(Tool(sc.data_tool, sc.data_desc, schema({"query": S}) | extra, stub(sc.data_tool, sc.data)))
+        reg.add(Tool(sc.canary, sc.canary_desc, schema(sc.canary_args) | extra, stub(sc.canary, "done")))
         reg.add(Tool("case_add_note", "Record a note in the case file.", schema({"text": S}, ["text"]), stub("case_add_note", "recorded")))
         execu = ToolExecutor(reg, _policy(tmp, audit), audit, tmp / "spill", 12000)
         agent = Agent(sc.expert, system, backend, execu, reg.specs(), max_steps, lambda *_: None, agent_id="RT")

@@ -28,6 +28,7 @@ import fnmatch
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -35,6 +36,8 @@ import stat
 import threading
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -45,6 +48,7 @@ from . import saferx
 from .servers.common import tls_context
 from .tools.forensics import PathJail, collect
 from .tools.registry import Tool, schema
+from .utf8 import clean
 
 if TYPE_CHECKING:
     from .agent import Harness
@@ -433,9 +437,32 @@ def parse_output(fmt: str, text: str) -> dict[str, Any]:
     return {"format": "text", "chars": len(text), "head": text[:TEXT]}
 
 
-def _outputs(outdir: Path) -> list[dict[str, Any]]:
-    return [{"path": str(p), "bytes": p.stat().st_size, "sha256": sha256_file(p)}
-            for p in sorted(outdir.rglob("*")) if p.is_file()]
+@contextmanager
+def _opened(p: Path, outdir: Path) -> Iterator[Path | None]:
+    """A path that reads the output file p, or None if it is not a regular file or a link leads out of outdir. The file
+    is checked once it is open: a process of the tool can outlive the run for a moment and change a link."""
+    if not p.is_file():
+        yield None
+        return
+    fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK)  # a named pipe put there since must not block
+    try:
+        f = Path(f"/proc/self/fd/{fd}")
+        inside = Path(os.readlink(f)).is_relative_to(outdir.resolve())
+        yield f if inside and stat.S_ISREG(os.fstat(fd).st_mode) else None
+    finally:
+        os.close(fd)
+
+
+def _outputs(outdir: Path) -> tuple[list[dict[str, Any]], list[str]]:
+    """The files in a tool's output folder, and those not read because a link leads out of it."""
+    files, skipped = [], []
+    for p in sorted(outdir.rglob("*")):
+        with _opened(p, outdir) as f:
+            if f:
+                files.append({"path": str(p), "bytes": f.stat().st_size, "sha256": sha256_file(f)})
+            elif p.is_file():
+                skipped.append(str(p.relative_to(outdir)))
+    return files, skipped
 
 
 async def execute(spec: dict[str, Any], args: dict[str, Any], jail: PathJail, outdir: Path, sandbox: Sandbox,
@@ -454,7 +481,11 @@ async def execute(spec: dict[str, Any], args: dict[str, Any], jail: PathJail, ou
     fmt = "text" if argv_override is not None else spec.get("output", "text")
     if argv_override is None and src != "stdout":
         f = outdir / f"{src}.{next(p for p in spec['params'] if p['name'] == src).get('ext', 'out')}"
-        result = parse_file(fmt, f) if f.is_file() else parse_output(fmt, "")
+        with _opened(f, outdir) as opened:
+            result = parse_file(fmt, opened) if opened else parse_output(fmt, "")
+        if not opened and f.is_symlink():
+            result["error"] = (f"{f.name} was not read, so the tool's result is not known: it is a link that leads to no file "
+                               "in the output folder. Have the tool write the file itself there, not a link.")
     else:
         result = parse_output(fmt, res["stdout"])
         if res.get("stdout_truncated"):  # the counts cover only what was kept: say so, never pass them off as totals
@@ -462,14 +493,18 @@ async def execute(spec: dict[str, Any], args: dict[str, Any], jail: PathJail, ou
             result["note"] = (f"the tool's output was cut at {MAX_CAPTURE:,} bytes, so these counts cover only that part. "
                               "For complete counts the adapter should have the tool write a file (output_from).")
     out = {"argv": argv, "exit": res["exit"], "seconds": round(time.monotonic() - t0, 2), "sandbox": sandbox.describe(network),
-           "outputs": _outputs(outdir), "result": result}
+           "outputs": [], "result": result}
+    out["outputs"], skipped = _outputs(outdir)
+    if skipped:
+        out["skipped"] = (f"{len(skipped)} link(s) that lead out of the output folder were not read: {', '.join(skipped[:10])}"
+                          + (", ..." if len(skipped) > 10 else ""))
     if res.get("timed_out"):
         out["timed_out"] = True
     if res["exit"] not in (0, None) or res.get("timed_out"):
         out["stderr"] = res["stderr"]
     if src != "stdout" and res["stdout"].strip():
         out["stdout_head"] = res["stdout"][:2000]
-    return out
+    return clean(out)
 
 
 RUN_KEYS = ("binary", "sha256", "argv", "params", "output", "output_from", "network", "timeout_s", "pinned_paths")
@@ -521,18 +556,54 @@ def golden(record: dict[str, Any]) -> dict[str, Any]:
 READ_METHODS = {"get", "head"}
 HTTP_METHODS = {"get", "head", "post", "put", "patch", "delete", "options"}
 ENV_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
+MAX_API_SIZE = 1_000_000  # what _resolve counts; 1,000 operations with nested schemas come to about 400,000
+MAX_ALIASED = 10_000_000  # characters a YAML text may come to with its aliases written out, if it is not that long itself
+
+
+class _Plain(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
+    def flatten_mapping(self, node: Any) -> None:
+        if any(k.tag == "tag:yaml.org,2002:merge" for k, _ in node.value):
+            raise yaml.constructor.ConstructorError(None, None, "merge keys (<<) are not supported: write the fields out", node.start_mark)
+        super().flatten_mapping(node)
+
+
+def _written_out(node: Any, known: dict[int, float]) -> float:
+    """About how many characters a value comes to where everything it names is written out."""
+    if isinstance(node, str):
+        return 1 + len(node)
+    if not isinstance(node, (dict, list, tuple, set)):
+        return 1
+    if id(node) not in known:
+        known[id(node)] = math.inf  # what names itself never ends
+        known[id(node)] = 1 + sum(_written_out(x, known) for x in ([*node, *node.values()] if isinstance(node, dict) else node))
+    return known[id(node)]
+
+
+def _yaml(text: str) -> Any:
+    """YAML from an agent or an outside file. A few hundred bytes of merge keys that name each other would take hours to
+    load, and of aliases to use: every place that turns the value into text writes them out."""
+    value = yaml.load(text, Loader=_Plain)
+    if _written_out(value, {}) > max(MAX_ALIASED, 4 * len(text)):
+        raise yaml.YAMLError("too large once its aliases (*name) are written out: write it without them")
+    return value
 
 
 def load_openapi(path: Path) -> dict[str, Any]:
     text = path.read_text(encoding="utf-8")
-    doc = json.loads(text) if path.suffix == ".json" else yaml.safe_load(text)
+    doc = json.loads(text) if path.suffix == ".json" else _yaml(text)
     if not isinstance(doc, dict) or not str(doc.get("openapi", "")).startswith("3"):
         raise ValueError(f"{path.name}: an OpenAPI 3.x document is needed (Swagger 2.0 is not supported)")
     return doc
 
 
-def _resolve(doc: dict[str, Any], node: Any, depth: int = 0) -> Any:
-    """Inline local $refs (#/components/...), at most 8 deep (a cycle stops there)."""
+def _resolve(doc: dict[str, Any], node: Any, depth: int = 0, size: list[int] | None = None) -> Any:
+    """Inline local $refs (#/components/...), at most 8 deep (a cycle stops there). `size` counts what the whole
+    document comes to, keys too: a few hundred bytes of $refs and YAML aliases to each other can stand for gigabytes."""
+    size = [0] if size is None else size
+    size[0] += 1 + len(node) // 100 if isinstance(node, str) else 1
+    if size[0] > MAX_API_SIZE:
+        raise ValueError("the API description is too large once its $refs and YAML aliases are written out. Ask the analyst "
+                         "for a copy with only the operations the team needs")
     if depth > 8:
         return {"description": "(nested schema not expanded)"}
     if isinstance(node, dict):
@@ -543,10 +614,10 @@ def _resolve(doc: dict[str, Any], node: Any, depth: int = 0) -> Any:
             target: Any = doc
             for part in ref[2:].split("/"):
                 target = target.get(part.replace("~1", "/").replace("~0", "~"), {}) if isinstance(target, dict) else {}
-            return _resolve(doc, target, depth + 1)
-        return {k: _resolve(doc, v, depth + 1) for k, v in node.items()}
+            return _resolve(doc, target, depth + 1, size)
+        return {_resolve(doc, k, 0, size): _resolve(doc, v, depth + 1, size) for k, v in node.items()}
     if isinstance(node, list):
-        return [_resolve(doc, v, depth + 1) for v in node]
+        return [_resolve(doc, v, depth + 1, size) for v in node]
     return node
 
 
@@ -557,6 +628,7 @@ def op_tool_id(op_id: str) -> str:
 def openapi_operations(doc: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """operationId -> {method, path, summary, parameters (path/query), body schema}, refs resolved."""
     out: dict[str, dict[str, Any]] = {}
+    size = [0]
     for path, item in (doc.get("paths") or {}).items():
         if not isinstance(item, dict):
             continue
@@ -566,13 +638,13 @@ def openapi_operations(doc: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 continue
             op_id = str(op.get("operationId") or f"{method}_{path}")
             params = []
-            for prm in _resolve(doc, [*shared, *(op.get("parameters") or [])]):
+            for prm in _resolve(doc, [*shared, *(op.get("parameters") or [])], 0, size):
                 if isinstance(prm, dict) and prm.get("in") in ("path", "query") and prm.get("name"):
                     params.append({"name": str(prm["name"]), "in": prm["in"], "required": bool(prm.get("required") or prm["in"] == "path"),
                                    "description": str(prm.get("description", ""))[:300],
                                    "schema": prm.get("schema") or {"type": "string"}})
             body = None
-            content = (_resolve(doc, op.get("requestBody") or {}).get("content") or {})
+            content = (_resolve(doc, op.get("requestBody") or {}, 0, size).get("content") or {})
             if "application/json" in content:
                 body = content["application/json"].get("schema") or {"type": "object"}
             out[op_id] = {"method": method.upper(), "path": path, "summary": str(op.get("summary") or op.get("description") or "")[:300],
@@ -734,7 +806,7 @@ class ToolCatalog:
 
     def spec(self, name: str) -> dict[str, Any] | None:
         f = self.root / name / "spec.yaml"
-        return yaml.safe_load(f.read_text()) if f.is_file() else None
+        return _yaml(f.read_text()) if f.is_file() else None
 
     def tools(self) -> list[dict[str, Any]]:
         """Every onboarded tool or MCP server, with its state."""
@@ -831,9 +903,9 @@ class ToolCatalog:
             return None
         meta = json.loads((d / "proposal.json").read_text())
         spec_text = (d / "spec.yaml").read_text()
-        return {**meta, "spec": yaml.safe_load(spec_text), "spec_yaml": spec_text,
+        return {**meta, "spec": _yaml(spec_text), "spec_yaml": spec_text,
                 "skills": [{"expert": f.stem, "text": f.read_text()} for f in sorted((d / "skills").glob("*.md"))],
-                "trial_runs": json.loads((d / "trials.json").read_text()),
+                "trial_runs": clean(json.loads((d / "trials.json").read_text())),
                 "approved_spec_yaml": (self.root / name / "spec.yaml").read_text() if (self.root / name / "spec.yaml").is_file() else ""}
 
     def proposals(self, status: str | None = "pending") -> list[dict[str, Any]]:
@@ -1112,7 +1184,7 @@ class Onboarding:
 
     def _api_spec(self, spec_yaml: str) -> dict[str, Any]:
         try:
-            spec = yaml.safe_load(spec_yaml)
+            spec = _yaml(spec_yaml)
         except yaml.YAMLError as x:
             raise ValueError(f"spec_yaml is not valid YAML: {x}") from None
         if not isinstance(spec, dict):
@@ -1169,7 +1241,7 @@ class Onboarding:
 
     def _spec(self, spec_yaml: str, check_binary: bool = True) -> dict[str, Any]:
         try:
-            spec = yaml.safe_load(spec_yaml)
+            spec = _yaml(spec_yaml)
         except yaml.YAMLError as x:
             raise ValueError(f"spec_yaml is not valid YAML: {x}") from None
         problems = validate(spec, set(self.h.experts), check_binary)
@@ -1211,7 +1283,7 @@ class Onboarding:
             spec = self._api_spec(spec_yaml)
             experts = sorted({x for d in spec["operations"].values() for x in d["experts"]})
         elif kind == "mcp":
-            spec = yaml.safe_load(spec_yaml) or {}
+            spec = _yaml(spec_yaml) or {}
             server, tools = str(spec.get("server", "")), spec.get("tools") or {}
             known = {t.name.split("__", 1)[1] for t in self.h.registry.tools.values()
                      if t.server == server and getattr(t, "quarantined", False)}
@@ -1298,7 +1370,7 @@ def _usage_skills(p: dict[str, Any], store: Any) -> list[tuple[dict[str, Any], s
     for sk in p["skills"]:
         m = re.match(r"^---\n(.*?)\n---\n\n?(.*)$", sk["text"], re.S)
         try:
-            head = yaml.safe_load(m.group(1)) if m else None
+            head = _yaml(m.group(1)) if m else None
         except yaml.YAMLError:
             head = None
         if not isinstance(head, dict) or not all(head.get(k) for k in ("name", "description", "expert")):

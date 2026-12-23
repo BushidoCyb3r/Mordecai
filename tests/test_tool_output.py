@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
+
+import pytest
 
 from mordecai import toolspecs
 from mordecai.tools.forensics import PathJail
@@ -89,6 +92,32 @@ def test_cut_output_says_it_was_cut(tmp_path, monkeypatch):
     assert toolspecs.parse_file("text", text)["truncated"] is True
 
 
+def test_a_link_in_the_output_folder_is_read_only_inside_it(tmp_path):
+    outside = tmp_path / "outside" / "private.csv"
+    outside.parent.mkdir()
+    outside.write_text("name\nprivate-value\n")
+    tool = Path(_program(tmp_path, f"""import os, sys
+hits = sys.argv[sys.argv.index("-o") + 1]
+with open("run1.csv", "w") as fh:
+    fh.write("name\\nown-value\\n")
+os.symlink("run1.csv" if sys.argv[2] == "1" else {str(outside)!r}, hits)
+os.symlink({str(outside)!r}, "copy.csv")
+os.symlink({str(outside.parent)!r}, "folder")
+os.mkfifo("pipe")
+"""))
+    inside = run(spec(tool), {"n": 1}, tmp_path, "inside")
+    assert inside["result"]["first"] == [{"name": "own-value"}] and "error" not in inside["result"]
+    assert [Path(o["path"]).name for o in inside["outputs"]] == ["hits.csv", "run1.csv"]
+    assert "1 link(s)" in inside["skipped"] and "copy.csv" in inside["skipped"]
+    out = run(spec(tool), {"n": 2}, tmp_path, "outside")
+    assert "private-value" not in json.dumps(out) and toolspecs.sha256_file(outside) not in json.dumps(out)
+    assert "hits.csv was not read" in out["result"]["error"] and "2 link(s)" in out["skipped"]
+    assert [Path(o["path"]).name for o in out["outputs"]] == ["run1.csv"]
+    nothing = run(spec(Path(_program(tmp_path, ""))), {"n": 1}, tmp_path, "nothing")
+    assert nothing["result"] == {"format": "csv", "rows": 0, "columns": [], "first": []}
+    assert nothing["outputs"] == [] and "skipped" not in nothing
+
+
 def test_a_local_forensic_tool_says_when_its_output_was_cut(tmp_path, monkeypatch):
     import sys
 
@@ -106,6 +135,20 @@ def _forensics(tmp_path):
     from mordecai.case import Case
     from mordecai.tools import forensics
     return forensics.Forensics({}, [tmp_path], Case(tmp_path / "cases", "OUT-2"))
+
+
+def test_a_named_pipe_in_the_evidence_is_refused(tmp_path):
+    fx = _forensics(tmp_path)
+    os.mkfifo(tmp_path / "pipe")
+    fd = os.open(tmp_path / "pipe", os.O_RDWR)  # a writer, so that opening it for reading cannot block this test
+    try:
+        for read in (fx.read_file, fx.list_dir, fx.jail.check):
+            with pytest.raises(ValueError, match="pipe is a pipe, socket or device, not a file"):
+                read(str(tmp_path / "pipe"))
+        with pytest.raises(ValueError, match="pipe is a pipe, socket or device, not a file"):
+            fx.jail.check_args([str(tmp_path / "pipe")], tmp_path)
+    finally:
+        os.close(fd)
 
 
 def _program(tmp_path, body: str) -> str:

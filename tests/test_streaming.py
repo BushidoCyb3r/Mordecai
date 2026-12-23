@@ -93,6 +93,40 @@ def test_openai_stream_reassembles_text_and_tool_calls():
     assert asyncio.run(oa_backend(plain, stream=False).chat(MSGS, TOOLS, on_delta=out.append)).text == "ok" and out == []
 
 
+def test_streamed_arguments_must_be_an_object():
+    chunk = delta(tool_calls=[{"index": 0, "id": "c1", "function": {"name": "case_summary", "arguments": []}}])
+    b = oa_backend(lambda req: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse_lines([chunk, "[DONE]"])))
+    assert asyncio.run(b.chat(MSGS, TOOLS, on_delta=lambda t: None)).tool_calls[0].parse_error
+
+
+def test_half_an_emoji_from_the_model_is_written_out_and_two_halves_are_joined():
+    chunks = [delta("\ud83d"), delta("\ude00 seen \ud83d"),
+              delta(tool_calls=[{"index": 0, "id": "c1", "function": {"name": "case_add_ioc", "arguments": '{"value": "\\ud83d'}}]),
+              delta(tool_calls=[{"index": 0, "function": {"arguments": '\\ude00 \\ud83d"}'}}], finish="tool_calls"), "[DONE]"]
+    events = []
+
+    class A:
+        name = agent_id = "lead"
+
+        def on_event(self, k, d):
+            events.append(d)
+
+    async def go():
+        sink = agent_mod._DeltaSink(A())
+
+        def each(piece):  # every piece is shown as it comes
+            sink(piece)
+            sink.flush()
+        return await oa_backend(lambda req: httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                                           content=sse_lines(chunks))).chat(MSGS, TOOLS, on_delta=each)
+
+    r = asyncio.run(go())
+    assert r.text == r.assistant_message["content"] == "\U0001f600 seen \\ud83d"
+    assert r.tool_calls[0].arguments == {"value": "\U0001f600 \\ud83d"}
+    assert json.loads(r.assistant_message["tool_calls"][0]["function"]["arguments"]) == r.tool_calls[0].arguments
+    assert [(d["text"], d["offset"]) for d in events] == [("\U0001f600 seen ", 0)]  # the last half waits for its other half
+
+
 def test_text_mode_tool_calls_are_not_streamed():
     chunks = [delta("Checking the "), delta("host.<tool"), delta('_call>{"name": "case_add_ioc", "arguments": {"type": "ipv4", '),
               delta('"value": "10.1.2.3"}}</tool_call>'), delta(finish="stop"), "[DONE]"]
@@ -245,7 +279,8 @@ def test_openai_responses_replays_its_items_and_streams():
                [{"type": "response.output_text.delta", "delta": "Done."},
                 {"type": "response.completed", "response": {"status": "completed", "output": [say], "usage": usage}}],
                [{"type": "response.incomplete", "response": {"status": "incomplete", "output": [reasoning, call],
-                                                             "incomplete_details": {"reason": "max_output_tokens"}}}]]
+                                                             "incomplete_details": {"reason": "max_output_tokens"}}}],
+               [{"type": "response.completed", "response": {"status": "completed", "output": [{**call, "arguments": []}]}}]]
     bodies = []
 
     def handler(req):
@@ -269,6 +304,7 @@ def test_openai_responses_replays_its_items_and_streams():
             msgs[2].pop("_native")  # after a compaction: rebuilt from the neutral form
             cut = await b.chat(msgs, TOOLS, pieces.append)
             assert cut.stop_reason == "length" and not cut.tool_calls and "_native" not in cut.assistant_message
+            assert (await b.chat(msgs, TOOLS, pieces.append)).tool_calls[0].parse_error
 
     async def no_wait(_):
         return None

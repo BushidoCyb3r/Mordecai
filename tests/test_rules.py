@@ -7,8 +7,10 @@ import asyncio
 import io
 import json
 import sys
+import tarfile
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -94,12 +96,42 @@ def test_bundle_carries_sets_to_an_air_gapped_host(tmp_path):
     chosen, sha = rulesets.bundle(connected, sets, tmp_path / "rules.tar.gz")
     assert chosen == ["attack", "sigma"]
     with pytest.raises(ValueError, match="SHA-256"):
-        rulesets.import_bundle(airgapped, tmp_path / "rules.tar.gz", "0" * 64)
+        rulesets.import_bundle(airgapped, tmp_path / "rules.tar.gz", "0" * 64, sets)
     assert not airgapped.exists()
-    assert rulesets.import_bundle(airgapped, tmp_path / "rules.tar.gz", sha) == ["attack", "sigma"]
+    assert rulesets.import_bundle(airgapped, tmp_path / "rules.tar.gz", "", sets) == ["attack", "sigma"]
+    assert rulesets.import_bundle(airgapped, tmp_path / "rules.tar.gz", sha, sets) == ["attack", "sigma"]
     assert json.loads((airgapped / "attack/enterprise-attack.json").read_text()) == ATTACK  # a one-file set stays a file
     assert (airgapped / "rules/sigma/rules/windows/r.yml").read_text() == "title: r"
     assert rulesets.lock(airgapped)["sigma"]["sha256"] == rulesets.lock(connected)["sigma"]["sha256"]
+
+
+def make_bundle(path: Path, entries: dict, files: dict[str, bytes]) -> Path:
+    with tarfile.open(path, "w:gz") as tf:
+        for name, body in {rulesets.LOCK: json.dumps(entries).encode(), **files}.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(body)
+            tf.addfile(info, io.BytesIO(body))
+    return path
+
+
+@pytest.mark.parametrize("name,entry,why", [
+    ("extra", {"dest": "rules/extra"}, "does not list 'extra'"),
+    ("yara", {"dest": "local-tools.paths.json"}, "another place"),
+    ("yara", {"dest": "rules/yara", "bin": "rules/yara/x"}, "program rules/yara/x is not the one"),
+    ("yara", {"dest": "rules/yara"}, "disk space"),
+    ("capa", {"dest": "rules/capa"}, "no files in the bundle")])
+def test_a_refused_bundle_leaves_every_installed_set_as_it_was(tmp_path, monkeypatch, name, entry, why):
+    data, sets = tmp_path / "data", rulesets.sources(ROOT / "config")
+    old = {"sigma": {"dest": "rules/sigma"}}
+    rulesets.import_bundle(data, make_bundle(tmp_path / "1.tar.gz", old, {"data/rules/sigma/r.yml": b"old"}), "", sets)
+    before = {p: p.read_bytes() for p in data.rglob("*") if p.is_file()}
+    if why == "disk space":
+        monkeypatch.setattr(rulesets.shutil, "disk_usage", lambda p: SimpleNamespace(free=10))
+    new = make_bundle(tmp_path / "2.tar.gz", {**old, name: entry}, {
+        "data/rules/sigma/r.yml": b"new", "data/rules/extra/x": b"x", "data/rules/yara/x": b"x", "data/local-tools.paths.json": b"{}"})
+    with pytest.raises(ValueError, match=why):
+        rulesets.import_bundle(data, new, "", sets)
+    assert {p: p.read_bytes() for p in data.rglob("*") if p.is_file()} == before
 
 
 def test_setup_asks_about_each_missing_set_and_stops_when_offline(tmp_path):

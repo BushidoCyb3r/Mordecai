@@ -39,6 +39,7 @@ import fnmatch
 import ipaddress
 import re
 import json
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -115,12 +116,20 @@ def policy_drift_note(cfg: Any) -> str:
     return drift_note(Path(cfg.policy_path), Path(cfg.root) / "policy.yaml")
 
 
+def is_mactime(binary: str, real: Path) -> bool:
+    return any(Path(n).name.lower().startswith("mactime") for n in (binary, real))  # Debian: mactime-sleuthkit
+
+
 def human_gated(tool: str, arguments: dict[str, Any] | None = None) -> str:
     """Why this call is on the built-in human-in-the-loop floor ("" when it is not)."""
     if any(fnmatch.fnmatchcase(tool, p) for p in HUMAN_GATED):
         return ("touches an endpoint" if tool.startswith("velociraptor") else "vulnerability assessment"
                 if tool.startswith("vuln_") else "chooses which program a forensic tool runs")
     args = arguments or {}
+    if tool == "local_run" and (binary := args.get("binary")):
+        exe = shutil.which(binary)
+        if is_mactime(binary, Path(exe).resolve() if exe else Path(binary)):
+            return "mactime requires analyst approval"
     for pattern, want, why in HUMAN_GATED_ARGS:
         if fnmatch.fnmatchcase(tool, pattern) and all(
                 any(fnmatch.fnmatchcase(str(args.get(k, "")).lower(), g.lower()) for g in globs) for k, globs in want.items()):
@@ -137,6 +146,7 @@ class Decision:
     approved_by: str = ""
     by: str = ""  # the signed-in dashboard user who approved or denied it, when the approver names one
     analyst_denied: bool = False
+    approved_before: str = ""  # when the same call was approved before an interruption that cut it off
 
 
 @dataclass
@@ -254,6 +264,7 @@ class PolicyGate:
         self.gate_all_experts = set(GATE_ALL_EXPERTS) | {str(x) for x in gate.get("experts") or []}
         self.gate_all_playbooks = set(GATE_ALL_PLAYBOOKS) | {str(x) for x in gate.get("playbooks") or []}
         self.gate_hook: GateHook | None = None  # set by the harness (it knows conversations and subagents)
+        self.approved_before: Callable[[], str] | None = None  # set by the harness: Decision.approved_before
 
     # ---- classification -------------------------------------------------
     def classify(
@@ -300,6 +311,7 @@ class PolicyGate:
         agent: str,
         annotations: dict[str, Any] | None = None,
         server: str = "",
+        call_id: str = "",
     ) -> Decision:
         tier, why = self.classify(tool, arguments, annotations, server)
         gated = self.gate_hook(agent, tool, arguments) if self.gate_hook else ""
@@ -307,12 +319,15 @@ class PolicyGate:
         if gated and tier != "deny":
             tier, why = "approve", f"{why}; {gated}"
         reads_only = self.known_read_only(tool, annotations, server)
+        before = self.approved_before() if self.approved_before else ""
         decision = await self._decide(tool, arguments, rationale, agent, tier, why, ask_in_observe=raised,
-                                      reads_only=reads_only,
+                                      reads_only=reads_only, before=before,
                                       reaches=not reads_only and not (not server and fnmatch.fnmatchcase(tool, "vuln_*")))
+        decision.approved_before = before
         self.audit.record(
             "policy_decision",
             agent=agent,
+            **({"call_id": call_id} if call_id else {}),
             tool=tool,
             arguments=arguments,
             tier=decision.tier,
@@ -320,6 +335,7 @@ class PolicyGate:
             reason=decision.reason,
             approved_by=decision.approved_by,
             **({"by": decision.by} if decision.by else {}),
+            **({"approved_before": before} if before else {}),
             rationale=rationale[:2000],
         )
         return decision
@@ -356,7 +372,7 @@ class PolicyGate:
         return protected
 
     async def _decide(self, tool, arguments, rationale, agent, tier, why, ask_in_observe: bool = False,
-                      reads_only: bool = False, reaches: bool = True) -> Decision:
+                      reads_only: bool = False, reaches: bool = True, before: str = "") -> Decision:
         """reads_only: the call cannot act on a system (known_read_only). reaches: it may reach systems the scope
         covers (not a read, not a local vuln_* tool, which names its hosts in `targets` and checks them itself)."""
         if tier == "deny":
@@ -397,8 +413,11 @@ class PolicyGate:
         if tier == "notify":
             return Decision("notify", True, why, why)
 
+        # first, so a long reason cannot push it out of sight (the page looks for these words: againOf in app.js)
+        again = (f"ALREADY APPROVED at {before}, before the interruption. It may already have run: check the result on the "
+                 "target before you approve it again; ") if before else ""
         async with self._approval_lock:
-            ok, note, *who = await self.approver(tool, arguments, rationale, f"[{agent}] {why}")
+            ok, note, *who = await self.approver(tool, arguments, rationale, f"[{agent}] {again}{why}")
         by = who[0] if who else ""  # the dashboard names the signed-in user; the CLI has only the configured operator
         if ok:
             return Decision("approve", True, f"approved by analyst: {note}".strip(), why, by or self.audit.operator, by)
@@ -427,10 +446,10 @@ async def cli_approver(tool: str, arguments: dict[str, Any], rationale: str, why
     def ask() -> tuple[bool, str]:
         bar = "=" * 78
         print(f"\n{bar}\n  APPROVAL REQUIRED  {why}\n{bar}")
+        if rationale:  # marked, and before the arguments: what runs stands next to the question
+            print("  the agent's own words:\n  | " + rationale.strip()[:1500].replace("\n", "\n  | "))
         print(f"  tool : {tool}")
         print("  args : " + json.dumps(arguments, indent=2, default=str).replace("\n", "\n         "))
-        if rationale:
-            print(f"  why  : {rationale.strip()[:1500]}")
         print(bar)
         while True:
             ans = input("  Approve? [y]es / [n]o : ").strip().lower()

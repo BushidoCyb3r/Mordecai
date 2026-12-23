@@ -230,10 +230,10 @@ class OpenAICompatBackend:
         calls: list[ToolCall] = []
         for tc in msg.get("tool_calls") or []:
             fn = tc.get("function") or {}
-            raw = fn.get("arguments") or "{}"
+            raw = fn.get("arguments", "{}")
             try:
-                args = json.loads(raw) if isinstance(raw, str) else raw
-                calls.append(ToolCall(tc.get("id") or f"call_{uuid.uuid4().hex[:12]}", fn.get("name", ""), args or {}))
+                args = json.loads(raw or "{}") if isinstance(raw, str) else raw
+                calls.append(ToolCall(tc.get("id") or f"call_{uuid.uuid4().hex[:12]}", fn.get("name", ""), args))
             except json.JSONDecodeError as e:
                 calls.append(ToolCall(tc.get("id") or f"call_{uuid.uuid4().hex[:12]}", fn.get("name", ""), {}, f"invalid JSON arguments: {e}"))
 
@@ -276,7 +276,7 @@ def _merge_tool_delta(calls: dict[int, dict[str, Any]], tc: dict[str, Any]) -> N
         cur = slot["function"]["name"]
         slot["function"]["name"] = name if not cur or name.startswith(cur) else cur + name
     args = fn.get("arguments")
-    if isinstance(args, dict):  # a few servers send the parsed object in one piece
+    if args is not None and not isinstance(args, str):  # a few servers send the parsed value in one piece
         slot["function"]["arguments"] = json.dumps(args)
     elif args:
         slot["function"]["arguments"] += args

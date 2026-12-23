@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import io
+import itertools
 import json
+import re
 import subprocess
 import sys
 import zipfile
@@ -42,6 +44,27 @@ Checked against the case data.
 """
 
 
+# a text and what stands in front of each list item; the page shows the same (test_feed.py)
+LISTS = [
+    ("1. Isolate\n   - ws01\n2. Collect\n   - before a reboot\n3. Reset\n4. Reimage\n\nNever do step 4 before step 2.", [1, "•", 2, "•", 3, 4]),
+    ("1. a\n- b\n2. c\n\ntext\n\n3. d\n   ```\n   1. code\n   ```\n4. e\n   wrapped\n5. f\n## Head\n6. g", [1, "•", 2, 3, 4, 5, 6]),
+    ("1. a\n   1. b\n   2. c\n2. d\n\t1) e\n3. f", [1, 1, 2, 2, 1, 3]),
+    ("1. a\n1. b\n   + c\n1. d", [1, 2, "•", 3]),  # "1." on every line counts on
+    ("1. a\n2. b\n\n1. c\n2. d", [1, 2, 1, 2]),
+    ("0) a\n1) b\n4) c\n5) d", [0, 1, 4, 5]),
+    (" 9. a\n10. b\n2026. c\n49152. a sentence", [9, 10, 2026]),
+]
+# a text and its paragraphs outside lists, ">" in front of one that lines up with the list; the page shows the same
+STEPS = [
+    ("1. Scope\n   1.1. Record\n   the host\n   1.2. Mark\n2. Hunt\n   2.1. State\n   2.2. Compare\n3. End",
+     [">1.1. Record the host", ">1.2. Mark", ">2.1. State", ">2.2. Compare"]),
+    ("## Step 1\n1.1 Image\n1.2 Triage after 1.1\n**1.3** Copy\n\nIn order:\n2.1) a\n2.1.1) b",
+     ["1.1 Image", "1.2 Triage after 1.1", "1.3 Copy", "In order:", "2.1) a", "2.1.1) b"]),
+    ("It sent\n3.5 GB to\n192.0.2.1 and\n192.0.2.2 today.", ["It sent 3.5 GB to 192.0.2.1 and 192.0.2.2 today."]),
+    ("192.0.2.1 and\n192.0.2.2 answered:\n192.0.2.3 did not", ["192.0.2.1 and 192.0.2.2 answered: 192.0.2.3 did not"]),
+]
+
+
 def parts(data: bytes) -> dict[str, str]:
     z = zipfile.ZipFile(io.BytesIO(data))
     out = {n: z.read(n).decode() for n in z.namelist()}
@@ -63,6 +86,23 @@ def test_markdown_to_docx():
     assert "<tag> & an ampersand" in text  # escaped, never interpreted
     doc = p["word/document.xml"]
     assert '<w:pStyle w:val="Heading1"/>' in doc and "<w:tbl>" in doc and "<w:numId " in doc and '"CodeChar"' in doc
+
+
+def test_word_lists_keep_the_numbers_of_the_text():
+    for md, shown in LISTS:
+        p = parts(docx.to_docx(md))
+        count = {(level, num): itertools.count(int(start)) for num, level, start in re.findall(
+            r'<w:num w:numId="(\d+)"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="(\d)"><w:startOverride w:val="(\d+)"/>',
+            p["word/numbering.xml"])}
+        items = re.findall(r'<w:ilvl w:val="(\d)"/><w:numId w:val="(\d+)"/>', p["word/document.xml"])
+        assert [next(count[i]) if i in count else "•" for i in items] == shown, md
+
+
+def test_word_steps_numbered_1_1_each_have_their_line():
+    for md, shown in STEPS:
+        doc = parts(docx.to_docx(md))["word/document.xml"]
+        paras = [p for p in re.findall(r"<w:p>.*?</w:p>", doc, re.S) if "<w:numPr>" not in p and "Heading" not in p]
+        assert [(">" if "ListParagraph" in p else "") + "".join(re.findall(r"<w:t[^>]*>([^<]*)", p)) for p in paras] == shown, md
 
 
 def test_citation_sources_and_word_export_from_the_dashboard(tmp_path, monkeypatch):

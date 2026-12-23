@@ -132,16 +132,18 @@ It is a self-contained single-page app (no CDNs, system fonts), so it works air-
   that one subagent, also while it waits for a free slot (Mordecai gets a "stopped" report and carries on). The
   composer's Stop ends the whole operation: Mordecai, every subagent, and any process their tools started
   (a plaso run or a scan, with its worker processes).
-- **Approvals.** A banner, an inline card and a review dialog with the action, target, policy rule, the
-  agent's action summary and the arguments. Approve takes a confirming second click; every decision and
-  note goes into the hash-chained audit log, with the signed-in user who made it.
+- **Approvals.** A banner, an inline card and a review dialog. The dialog shows what will run first (the exact
+  arguments, whole, with hidden characters made visible), then the target, the policy rule and the agent's own
+  summary, marked as such. Approving is possible only there and takes a confirming second click; every decision
+  and note goes into the hash-chained audit log, with the signed-in user who made it.
 - **Restarts don't lose work.** Every agent saves its place after each step, and every approval request is
   saved. If the dashboard stops (or crashes) mid-operation, the next start shows the operation as **interrupted by
   a restart**, with the approvals it was waiting for. Deciding one of them carries the operation on, and the
   decision is applied when the agent gets back to that action. **Resume** carries it on without one: each agent
   continues from where it stopped, a subagent that had finished hands back its report instead of running again,
-  and tool calls that had no result are decided by the policy again. **End it** closes the operation instead, and so
-  does sending a new task. Stop is different: it ends an operation for good.
+  and tool calls that had no result are decided by the policy again. If you had already approved such a call, the
+  new request says when, and that it may already have run: check the target before you approve it again. **End it**
+  closes the operation instead, and so does sending a new task. Stop is different: it ends an operation for good.
 - **Case panel.** Findings with verdicts, IOCs, timeline, evidence and the report, beside the transcript.
   On smaller screens, the sidebar and case panel open over the conversation. Press Esc to close them. In the
   report, every citation (`[FIN-0001]`, `[EV-12]`, `[FILE:hunt_plan_x.md]`) opens the case data it points at,
@@ -153,7 +155,8 @@ It is a self-contained single-page app (no CDNs, system fonts), so it works air-
   new conversation, Ctrl+. case panel, Ctrl+/ shortcuts, `/` to focus the message box, Esc to close. The first
   Tab stop skips to the message box; arrow keys move between tabs and menu items.
 - **Accessibility.** Text meets WCAG AA contrast, and every control can be reached and used from
-  the keyboard with a visible focus ring. Redraws keep your focus where it was, dialogs return it when they close,
+  the keyboard with a visible focus ring. When a panel or page is redrawn, your focus stays on the same control of
+  the same item, and a verdict note you have not sent yet is kept. Dialogs return the focus when they close,
   and a new approval is announced once to screen readers. `tests/test_accessibility.py` checks the colors, and
   drives headless Chrome through a keyboard-only walk-through and a rendered-page audit (names, ARIA references,
   contrast) whenever Chrome is installed.
@@ -479,12 +482,16 @@ else.
 - **Your format.** Drop old reports into `reports/examples/<report type>/` (`.docx`, `.md`, `.txt`; git-ignored).
   The reporter derives a template per type (`report-template-<type>`, a skill you approve) from sections, order,
   required fields, tables, tone and length. Old reports are format only: never a fact source.
-- **Case data only, every fact cited.** Sources are the case record, your answers (analyst statements), the
-  conversations and tool results, and the case's files. `report_save` checks each draft before saving it: every
-  citation exists; every IP, hash, domain, path, CVE, T-code, timestamp, reference number, count and `code` value
-  is in a cited source; nothing factual is uncited; and no value from the example reports leaks in. A draft that fails is not saved.
+- **Case data and citations.** Sources are the case record, your answers (analyst statements), the
+  conversations and tool results, and the case's files. In sections that state findings, `report_save` checks
+  citations and looks for values it recognizes, including IPs, hashes, domains, paths, dates, counts and `code`.
+  It checks those values against cited sources and flags possible carryover from examples. Review the prose and
+  the meaning of each claim yourself. Blocking errors prevent saving a draft.
+  An agent's own notes and messages are not evidence: a value that only they have is refused. One that rests only on a
+  subagent's report, a failed call, an agent's file, a finding without evidence or the message you answered is a warning.
 - **Ask, don't guess.** What the data can't support goes in the draft's Questions / gaps section and comes back to
-  you as questions. Your answers are recorded as statements (`STA-nnnn`, quoted from your own messages) and cited.
+  you as questions. Your answers are recorded as statements (`STA-nnnn`, quoted from your own messages, with the message
+  you answered) and cited.
 - **Versions and final.** Drafts are `cases/<id>/reports/report_<name>_v<N>.md`. You can edit them; the reporter
   reads your edits and proposes lessons. `report_finalize` checks the draft again, your edits included, and
   refuses it while a problem is left. The final copy needs your approval.
@@ -518,7 +525,8 @@ The policy gate runs in code, so the model cannot talk its way past it.
 - **Tiers:** `auto` / `notify` / `approve` / `deny`, assigned by glob rules. A `deny` rule wins wherever it sits
   in the file and matches in any case (so `windows.system.powershell` is still denied); among the other rules the
   first match wins. Rules can also match on argument values. For example, `local_run` of the read-only Sleuth Kit
-  and hashing tools (`fls`, `icat`, `sha256sum`, ...) is `notify`, while any other binary is `approve`. For a list
+  and hashing tools (`fls`, `icat`, `sha256sum`, ...) is `notify` in the shipped policy. Running `mactime`
+  always requires approval, including with an older policy file. For a list
   argument every item must match, except in a `deny` rule, where one matching item is enough.
 - **Posture:** `observe` denies approval-tier actions, except rules marked `observe: ask` (in the shipped file:
   endpoint collection, hunts, memory, evidence download, labels, vulnerability scans, onboarding trials and final
@@ -840,7 +848,8 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md): privately, through Gi
   sharing that account.
 - **Resuming re-runs a tool call that was in flight.** Results that came back before the interruption are kept, but
   a call that was still running when the dashboard stopped runs again on Resume (the policy decides it again, so an
-  approval-tier action asks you again).
+  approval-tier action asks you again, and says so if you had already approved it). Actions that need no approval
+  run again without a word.
 - The orchestration and skill loop is tested with a scripted model. How well a given local model uses
   `submit_report` and writes useful skills has not been measured yet.
 

@@ -198,11 +198,16 @@ function reply(text) {
     onclick: () => copyText(text) }, icon("copy", 17)));
   return body;
 }
+// A step such as "1.1." or "2.3.1 ". An address has four numbers and is none. docx.py has the same: change both.
+const STEP_RE = /^\s*(\*\*)?\d{1,2}(\.\d{1,2}){1,2}[.)]?(\*\*)?\s/;
 function md(src, charts = false) {
   const root = el("div", { class: "md" });
   const lines = String(src || "").replace(/\r/g, "").split("\n");
   let i = 0, list = null, para = [];
-  const flushPara = () => { if (para.length) { root.append(el("p", {}, inline(para.join(" ")))); para = []; } };
+  const flushPara = () => {
+    if (!para.length) return;
+    root.append(el("p", { class: /^\s/.test(para[0]) && STEP_RE.test(para[0]) ? "substep" : null }, inline(para.join(" ").trim()))); para = [];
+  };
   const flush = () => { flushPara(); list = null; };
   while (i < lines.length) {
     const ln = lines[i];
@@ -229,15 +234,23 @@ function md(src, charts = false) {
       while (i < lines.length && /^\s*>\s?/.test(lines[i])) buf.push(lines[i++].replace(/^\s*>\s?/, ""));
       root.append(el("blockquote", {}, inline(buf.join(" ")))); continue;
     }
-    const li = ln.match(/^\s*([-*]|\d+\.)\s+(.*)$/);
+    // docx.py reads lists the same way: change both. Longer numbers stay text: Word cannot count that far
+    const li = ln.match(/^(\s*)([-*+]|\d{1,4}[.)])\s+(.*)$/);
     if (li) {
       flushPara();
-      const ordered = /\d+\./.test(li[1]);
-      if (!list || list.tagName !== (ordered ? "OL" : "UL")) { list = el(ordered ? "ol" : "ul"); root.append(list); }
-      list.append(el("li", {}, inline(li[2]))); i++; continue;
+      const indent = Math.min(li[1].length, 40); // a page nested without end hangs
+      const n = /\d/.test(li[2]) ? parseInt(li[2], 10) : null, tag = n === null ? "UL" : "OL";
+      while (list && (list.indent > indent || (list.indent === indent && list.node.tagName !== tag))) list = list.up;
+      if (!list || list.indent < indent) {
+        const node = el(tag);
+        (list ? list.node.lastElementChild : root).append(node); list = { node, indent, up: list };
+      }
+      // the text's own number, because other sentences refer to it; the same number again ("1." on every line) counts on
+      list.node.append(el("li", { value: n === list.said ? null : n }, inline(li[3]))); list.said = n; i++; continue;
     }
     if (!ln.trim()) { flush(); i++; continue; }
-    list = null; para.push(ln.trim()); i++;
+    if (para.length && STEP_RE.test(ln) && (STEP_RE.test(para[0]) || para[para.length - 1].endsWith(":"))) flushPara();
+    list = null; para.push(para.length ? ln.trim() : ln.trimEnd()); i++;
   }
   flush();
   return root;
@@ -287,7 +300,7 @@ function showInCase(tab, id) {
 
 function withCaret(root) {
   let host = root.lastElementChild || root;
-  if (host.tagName === "UL" || host.tagName === "OL") host = host.lastElementChild || host;
+  if (host.tagName === "UL" || host.tagName === "OL") host = [...host.querySelectorAll("li")].pop() || host;
   else if (host.tagName === "TABLE") host = host.querySelector("tr:last-child > :last-child") || host;
   else if (host.tagName === "HR") host = root;
   host.append(el("span", { class: "caret", "aria-hidden": "true" }));
@@ -314,6 +327,7 @@ const S = {
   stopArmed: new Map(),   // subagent id -> time until which "Confirm stop" stays armed (survives re-renders)
   announced: new Set(),   // approval ids already announced to screen readers
   steerDrafts: new Map(), // subagent id -> unsent guidance text
+  verdictDrafts: new Map(), // finding id -> unsent verdict note (a page shows one case: switching reloads it)
   plans: null,            // /api/plans: the case's hunt plans folder and how this browser can open its files
   wasConnected: false,
   skillsTab: "review", skillsSel: null, memStatus: "candidate", policyFilter: "",
@@ -385,20 +399,29 @@ function argSummary(args) {
   const s = Object.values(args).find((v) => typeof v === "string" && v);
   return s ? firstLine(s, 160) : "";
 }
-// vuln_run: the exact command line the analyst is approving
+// Characters that hide or reorder text, written as escapes: what the analyst reads is what runs
+const visible = (s) => s.replace(/[\x00-\x1f\x7f-\x9f\p{Cf}\p{DI}\p{Zl}\p{Zp}\u2800]|(?! )\p{Zs}/gu, (c) => `\\u{${c.codePointAt(0).toString(16)}}`);
+// The whole arguments as JSON; a line break inside a value stays written as \n and also starts a new line, to read a script
+const argsText = (p) => (p.args_json || JSON.stringify(p.arguments, null, 2)).replace(/[^\n]+/g, (l) => visible(l))
+  .replace(/\\[^n]|(?:\\n)+/g, (m) => m[1] === "n" ? m + "\n" : m);
+// vuln_run, local_run: the exact command line the analyst is approving
 function commandOf(tool, args) {
-  if (tool !== "vuln_run" || !args) return "";
+  const program = { vuln_run: "tool", local_run: "binary" }[tool];
+  if (!program || !args) return "";
   const q = (a) => /^[\w@%+=:,./-]+$/.test(a) ? a : "'" + String(a).replace(/'/g, "'\\''") + "'";
-  return [args.tool, ...(Array.isArray(args.args) ? args.args : [])].map((a) => q(String(a))).join(" ");
+  return visible([args[program], ...(Array.isArray(args.args) ? args.args : [])].map((a) => q(String(a))).join(" "));
 }
 function agentOf(why) { const m = /^\[([^\]]+)\]\s*/.exec(why || ""); return m ? m[1] : ""; }
-function ruleOf(why) { return String(why || "").replace(/^\[[^\]]+\]\s*/, ""); }
+const AGAIN = /^(ALREADY APPROVED at [^;]+); /; // the policy's words for a call approved before an interruption
+function ruleOf(why) { return String(why || "").replace(/^\[[^\]]+\]\s*/, "").replace(AGAIN, ""); }
+function againOf(why) { const m = AGAIN.exec(String(why || "").replace(/^\[[^\]]+\]\s*/, "")); return m ? m[1] + "." : ""; }
+function againCard(why) { const text = againOf(why); return text ? el("div", { class: "card warn-card small", text }) : null; }
 function targetsOf(args) {
   const out = [];
   for (const k of ["client_id", "host", "hostname", "target", "targets", "ip", "hunt_id", "artifact"]) {
     if (args && args[k] !== undefined && args[k] !== "") out.push(`${k} ${Array.isArray(args[k]) ? args[k].join(", ") : args[k]}`);
   }
-  return out.join(" · ");
+  return visible(out.join(" · "));
 }
 function statusChip(status, secs) {
   const map = { completed: ["chip ok", "Done"], blocked: ["chip warn", "Blocked"], needs_input: ["chip warn", "Needs input"],
@@ -498,8 +521,8 @@ function convRow(c) {
   const active = S.st.conversation && c.id === S.st.conversation.id;
   const live = active && S.running;
   const meta = live ? (S.pending.size ? "Waiting on you" : "Running") : `${plural(c.events, "event")} · ${fmtRel(c.updated)}`;
-  return el("div", { class: "conv-wrap" },
-    el("button", { type: "button", class: "conv" + (active ? " on" : ""), "aria-current": active ? "true" : null, title: `${c.title || "Untitled"} · ${meta}`,
+  return el("div", { class: "conv-wrap", "data-ref": c.id },
+    el("button", { type: "button", id: c.id, class: "conv" + (active ? " on" : ""), "aria-current": active ? "true" : null, title: `${c.title || "Untitled"} · ${meta}`,
       onclick: () => { if (!active) openConversation(c.id); go("ops"); } },
       el("span", { class: "ellipsis", text: c.title || "Untitled" }),
       live ? el("span", { class: "conv-meta" }, el("span", { class: S.pending.size ? "dot warn live" : "dot red live" }), meta) : null),
@@ -592,26 +615,32 @@ function renderBanner() {
   const who = agentOf(p.why);
   const when = p.restored ? "before the dashboard restarted" : fmtRel(p.requested);
   clear(S.ui.bannerTxt).append(el("strong", { text: "Approval needed: " }), `${toolLabel(p.tool)}${tgt ? " · " + tgt : ""}`,
-    el("span", { class: "muted", text: ` · requested by ${who || "an agent"} ${when}${S.pending.size > 1 ? ` · ${S.pending.size - 1} more waiting` : ""}` }));
+    el("span", { class: "muted", text: ` · requested by ${who || "an agent"} ${when}${S.pending.size > 1 ? ` · ${S.pending.size - 1} more waiting` : ""}` }),
+    el("strong", { text: againOf(p.why) && " · " + againOf(p.why) }));
   b.hidden = false;
   announce(p);
 }
 // Panels are redrawn from state; put keyboard focus back on the same control afterwards (matched by id, else by
-// its role, label and text), so redraws never drop a keyboard or screen-reader user back to the page.
-const FOCUSABLE = "button, a[href], input, textarea, select, [tabindex]";
+// its item (data-ref), role and name), so a redraw never moves a keyboard or screen-reader user to another item.
+const FOCUSABLE = "button, a[href], input, textarea, select, summary, [tabindex]";
 function focusKey(n) {
-  return n.id ? "#" + n.id : [n.tagName, n.getAttribute("role") || "", n.getAttribute("aria-label") || "", (n.textContent || "").trim().slice(0, 80), n.getAttribute("href") || ""].join("|");
+  const item = n.closest("[data-ref]");
+  return n.id ? "#" + n.id : [item ? item.dataset.ref : "", n.tagName, n.getAttribute("role") || "",
+    n.getAttribute("aria-label") || n.getAttribute("href") || (n.textContent || "").trim().slice(0, 80)].join("|");
 }
 function captureFocus(box) {
   const ae = document.activeElement;
   if (!ae || ae === document.body || !box.contains(ae)) return null;
   return { el: ae, key: focusKey(ae), sel: typeof ae.selectionStart === "number" ? [ae.selectionStart, ae.selectionEnd] : null };
 }
-function restoreFocus(box, f) {
-  if (!f || (f.el.isConnected && box.contains(f.el))) return;
+function restoreFocus(box, f, tries = 40) {
+  if (!f || document.activeElement !== document.body) return; // never lost, or you moved on
   const n = [...box.querySelectorAll(FOCUSABLE)].find((x) => focusKey(x) === f.key);
-  if (!n) return;
+  if (!n) { if (tries) setTimeout(() => restoreFocus(box, f, tries - 1), 30); return; } // it may still be loading
   n.focus({ preventScroll: true });
+  if (document.activeElement !== n) { // a sidebar row shows its actions only while the focus is in it
+    n.closest("[data-ref]")?.querySelector(FOCUSABLE).focus({ preventScroll: true }); n.focus({ preventScroll: true });
+  }
   if (f.sel) try { n.setSelectionRange(f.sel[0], f.sel[1]); } catch (e) { /* not a text field */ }
 }
 function keepFocus(box, fn) { const f = captureFocus(box); fn(); restoreFocus(box, f); }
@@ -620,7 +649,7 @@ function announce(p) {
   if (!p || S.announced.has(p.id)) return;
   S.announced.add(p.id);
   const tgt = targetsOf(p.arguments);
-  $("announcer").textContent = `Approval needed: ${toolLabel(p.tool)}${tgt ? ", " + tgt : ""}, requested by ${agentOf(p.why) || "an agent"}.`;
+  $("announcer").textContent = `Approval needed: ${toolLabel(p.tool)}${tgt ? ", " + tgt : ""}, requested by ${agentOf(p.why) || "an agent"}. ${againOf(p.why)}`;
 }
 // An operation cut off by a dashboard restart: resume it from where each agent stopped, or end it.
 function renderResume() { keepFocus(S.ui.resume, drawResume); }
@@ -791,7 +820,7 @@ async function drainQueue() {
   const m = q.shift(); renderQueue();
   // run_end arrives just before the server's run task is done: retry a busy refusal briefly
   for (let i = 0; ; i++) {
-    try { await api("/api/message", { text: m.text, playbook: m.playbook }); return; }
+    try { await api("/api/message", { text: m.text, playbook: m.playbook, queued: true }); return; }
     catch (e) {
       if (/already running/.test(e.message) && i < 10) { await new Promise((r) => setTimeout(r, 500)); continue; }
       q.unshift(m); renderQueue(); toast(e.message, true); return;
@@ -937,6 +966,7 @@ function updateWorkHead(t) {
 function finishTurn(t, ts, d, silent) {
   if (!t || !t.running) return;
   t.running = false; t.ended = ts || Date.now() / 1000;
+  endPending(t.pending);
   if (!t.toggled && t.steps) setWorkOpen(t, false);
   updateWorkHead(t);
   if (d && !d.ok && !silent) {
@@ -984,12 +1014,19 @@ function toolDetail(s) {
   if (s.result) {
     out.push(el("div", { class: "label", text: `Result · ${fmtChars(s.result.chars)} · ${s.result.seconds} s${s.result.error ? " · error" : ""}` }),
       el("pre", { class: "code", text: s.result.preview || "(empty)" }));
-  } else if (!s.decision || s.decision.allowed) out.push(el("div", { class: "muted small", text: "Waiting for the result…" }));
+  } else if (!s.decision || s.decision.allowed) out.push(el("div", { class: "muted small", text: s.cut ? "It ended without a result: the work was stopped or interrupted." : "Waiting for the result…" }));
   return out;
 }
-function pendingKey(agent, tool) { return agent + "|" + tool; }
-function queuePending(map, agent, tool, st) { const k = pendingKey(agent, tool); if (!map.has(k)) map.set(k, []); map.get(k).push(st); }
-function takePending(map, agent, tool) { const q = map.get(pendingKey(agent, tool)); return q && q.length ? q.shift() : null; }
+// A result belongs to the call with its id. Events saved by older versions have none: first in, first out by tool.
+function pendingKey(d) { return d.call_id || d.tool; }
+function queuePending(map, d, st) { const k = pendingKey(d); if (!map.has(k)) map.set(k, []); map.get(k).push(st); }
+function takePending(map, d) { const q = map.get(pendingKey(d)); return q && q.length ? q.shift() : null; }
+function endPending(map) { // the work is over: what is still open was cut off
+  for (const st of [...map.values()].flat()) {
+    st.cut = true; setEnd(st, tierChip(st.decision.tier), el("span", { class: "chip", text: "No result" }));
+    if (st.bodyEl) clear(st.bodyEl).append(...toolDetail(st));
+  }
+}
 function isLead(d) { return (d.agent_id || d.agent) === "lead"; }
 
 /* ---------------------------------------------------------------- subagents */
@@ -1017,7 +1054,7 @@ function queueText(s) {
 }
 function isWaiting(s) {
   if (s.status !== "running") return false;
-  for (const p of S.pending.values()) if (agentOf(p.why) === s.expert) return true;
+  for (const p of S.pending.values()) if (p.agent_id === s.id) return true;
   return false;
 }
 function elapsedText(s) {
@@ -1049,7 +1086,7 @@ function drawSubframe() {
   const summary = [running.length - waiting.length ? `${running.length - waiting.length} running` : null,
     waiting.length ? `${waiting.length} waiting for approval` : null, queued ? `${queued} waiting ${queued === 1 ? "its" : "their"} turn` : null, interrupted ? `${interrupted} interrupted` : null,
     done ? `${done} finished` : null].filter(Boolean).join(" · ");
-  clear(f).append(el("button", { type: "button", class: "step head" + (open ? " open" : ""), "aria-expanded": String(open),
+  clear(f).append(el("button", { type: "button", id: "subs-head", class: "step head" + (open ? " open" : ""), "aria-expanded": String(open),
     onclick: () => { S.subframeOpen = !open; renderSubframe(); } },
     el("span", { class: "ic" }, icon("users")), el("span", { class: "what", text: plural(subs.length, "subagent") }),
     el("span", { class: "detail", text: summary }), el("span", { class: "chev" }, icon(open ? "chevD" : "chevU", 14))));
@@ -1069,7 +1106,7 @@ function subRow(s) {
   const act = run ? (wait ? "Waiting for your approval" : s.status === "queued" ? queueText(s) : s.activity || "Working") : (s.report ? firstLine(s.report.summary, 140) : s.status);
   s.actEl = el("span", { class: "act", text: act });
   return el("div", { class: "sub-row" },
-    el("button", { type: "button", class: "open", title: s.task, onclick: () => openThread(s.id) },
+    el("button", { type: "button", id: `sub-${s.id}`, class: "open", title: s.task, onclick: () => openThread(s.id) },
       el("span", { class: dot }), el("span", { class: "sid", text: s.id }),
       el("span", { class: "nm", text: shortTitle(s.title) }),
       s.actEl),
@@ -1102,6 +1139,7 @@ function approvalCard(t, d, replay) {
   a.box = el("div", { class: "approval", role: "group", "aria-label": `Approval needed: ${toolLabel(d.tool)}` },
     el("div", { class: "head" }, icon("shield", 18), el("strong", { text: `Approval needed · ${toolLabel(d.tool)}` }),
       el("span", { class: "tier approve", css: { marginLeft: "auto" }, text: "Policy: approve" })),
+    againCard(d.why),
     el("div", { class: "kv" },
       el("span", { class: "label", text: "Requested by" }), el("span", { text: who || "agent" }),
       tgt ? el("span", { class: "label", text: "Target" }) : null, tgt ? el("span", { class: "mono", text: tgt }) : null,
@@ -1139,11 +1177,14 @@ function openApproval(id) {
     clearTimeout(timer); await decide(id, true, note.value); dlg.close();
   });
   const deny = el("button", { type: "button", class: "btn btn-danger", onclick: async () => { await decide(id, false, note.value); dlg.close(); } }, "Deny");
-  const tgt = targetsOf(p.arguments);
+  const tgt = targetsOf(p.arguments), what = argsText(p);
   dlg = openDialog({
-    title: S.st && S.st.gated ? "Approve action" : "Approve response action", sub: p.tool, iconName: "shield",
+    cls: "ask", title: S.st && S.st.gated ? "Approve action" : "Approve response action", sub: p.tool, iconName: "shield",
     body: [
       p.restored ? el("div", { class: "card warn-card small", text: "Asked before the dashboard restarted. Deciding it carries the interrupted operation on: your decision is applied when the agent reaches this action again." }) : null,
+      againCard(p.why),
+      el("div", { class: "label", text: `What will run · exact arguments · ${fmtChars(what.length)}` }),
+      el("pre", { class: "code ask-args", role: "region", tabindex: "0", "aria-label": "What will run: exact arguments", text: what }),
       el("div", { class: "kv" },
         el("span", { class: "label", text: "Action" }), el("span", { text: toolLabel(p.tool) }),
         tgt ? el("span", { class: "label", text: "Target" }) : null, tgt ? el("span", { class: "mono", text: tgt }) : null,
@@ -1152,9 +1193,8 @@ function openApproval(id) {
         el("span", { class: "label", text: "Requested by" }), el("span", { text: agentOf(p.why) || "agent" }),
         el("span", { class: "label", text: "Policy" }), el("span", { text: ruleOf(p.why) }),
         el("span", { class: "label", text: "Requested" }), el("span", { text: `${fmtClock(p.requested)} · ${fmtRel(p.requested)}${p.restored || p.asked_before_restart ? " · before the restart" : ""}` })),
-      el("div", { class: "label", text: "Action summary from the agent" }),
-      p.rationale ? md(p.rationale) : el("div", { class: "muted small", text: "The agent gave no rationale. Consider denying until it explains the target, impact and rollback." }),
-      el("details", {}, el("summary", { class: "small", css: { cursor: "pointer" }, text: "Arguments" }), el("pre", { class: "code", css: { marginTop: "8px" }, text: JSON.stringify(p.arguments, null, 2) })),
+      el("div", { class: "label", text: "The agent's own words · not checked against what will run" }),
+      p.rationale ? el("div", { class: "md" }, el("blockquote", {}, md(p.rationale))) : el("div", { class: "muted small", text: "The agent gave no rationale. Consider denying until it explains the target, impact and rollback." }),
       el("div", {}, el("label", { for: "ap-note", class: "label", css: { display: "block", marginBottom: "6px" }, text: "Note" }), note)],
     foot: [el("span", { class: "note", text: `Recorded in the hash-chained audit log as ${S.st.user}.` }), deny, approve],
   });
@@ -1200,13 +1240,14 @@ const H = {
     const st = addStep(t, { icon: toolIcon(d.tool), what: toolLabel(d.tool), detail: argSummary(d.args), denied: !d.allowed, body: (s) => toolDetail(s) });
     st.args = d.args; st.decision = d;
     if (!d.allowed) setEnd(st, el("span", { class: "chip red", text: d.tier === "deny" ? "Denied by policy" : "Not run" }));
-    else { setEnd(st, tierChip(d.tier), el("span", { class: "spin" })); queuePending(t.pending, "lead", d.tool, st); }
+    else { setEnd(st, tierChip(d.tier), el("span", { class: "spin" })); queuePending(t.pending, d, st); }
   },
   result(d, ev) {
+    if (!S.replaying && /^case_(add|register)_/.test(d.tool)) refreshCaseSoon();
     if (!isLead(d)) { subLog(d.agent_id || d.agent, "result", d, ev.ts); return; }
     if (d.tool.startsWith("subagent_") || d.tool === "submit_report") return;
     const t = S.turn; if (!t) return;
-    const st = takePending(t.pending, "lead", d.tool); if (!st) return;
+    const st = takePending(t.pending, d); if (!st) return;
     st.result = d;
     setEnd(st, tierChip(st.decision && st.decision.tier), d.error ? el("span", { class: "chip red", text: "Error" }) : el("span", { text: `${d.seconds} s` }));
     if (st.bodyEl) { clear(st.bodyEl).append(...toolDetail(st)); }
@@ -1271,17 +1312,18 @@ const H = {
     let t;
     if (old && !old.resolved) { old.actions.hidden = !!ev.replay; t = S.turns.find((x) => x.approvals.has(d.id)); }
     else { t = ensureTurn(ev.ts); approvalCard(t, d, !!ev.replay); }
-    if (!ev.replay) { S.pending.set(d.id, d); onPendingChanged(); }
+    if (!ev.replay) { S.pending.set(d.id, d); onPendingChanged(d); }
     if (t) updateWorkHead(t);
   },
   approval_resolved(d) {
+    const request = S.pending.get(d.id);
     S.pending.delete(d.id); resolveCard(d.id, d);
-    if (!S.replaying) onPendingChanged();
+    if (!S.replaying) onPendingChanged(request);
     for (const t of S.turns) if (t.approvals.has(d.id)) updateWorkHead(t);
   },
   run_start(d) { S.running = true; S.runLabel = d.label; onRunChanged(); },
   run_end(d, ev) {
-    if (!ev.replay) { S.running = false; onRunChanged(); if (!d.stopped && !d.interrupted) drainQueue(); }
+    if (!ev.replay) { S.running = false; onRunChanged(); if (!d.stopped && !d.interrupted && !S.replaying) drainQueue(); }
     if (!ev.replay && S.sent) newTurn("analyst", S.sent, ev.ts); // it failed before it recorded your message
     const t = S.turn;
     S.live.delete("lead"); if (t) dropLeadLive(t);
@@ -1326,6 +1368,7 @@ const H = {
     if (d.agent_id === "lead") { S.telemetry = d; renderStatus(); }
   },
   history_truncated(d) {
+    if (!S.replaying) { loadConversation(); return; } // this page missed more than the server keeps
     mutate(() => S.ui.feed.append(el("div", { class: "turn-label", text: `${plural(d.omitted, "earlier event")} not shown here; see mordecai history show` })));
   },
   conversation_switched() { if (!S.replaying) loadConversation(); },
@@ -1356,7 +1399,7 @@ const H = {
   ready() { scheduleRefresh(); },
 };
 // What these events change is also in /api/state: a state from before the newest of them must not undo it.
-const STATE_KINDS = new Set(["approval_request", "approval_resolved", "run_start", "run_end"]);
+const STATE_KINDS = new Set(["approval_request", "approval_resolved", "run_start", "run_end", "telemetry"]); // telemetry: a streamed reply ended
 function onEvent(ev) {
   if (S.loading) { S.buffer.push(ev); return; }
   if (ev.seq <= S.lastSeq) return;
@@ -1367,7 +1410,10 @@ function onEvent(ev) {
 }
 // The page that switched the case gets both its own reply and the live event: reload once, not twice.
 function reloadOnce() { if (S.reloading) return; S.reloading = true; location.reload(); }
-function onPendingChanged() { renderBanner(); renderStatus(); renderHeader(); renderSide(); renderSubframeSoon(); }
+function onPendingChanged(request) {
+  renderBanner(); renderStatus(); renderHeader(); renderSide(); renderSubframeSoon();
+  if (S.insp.thread && S.insp.thread === request?.agent_id) renderInspSoon();
+}
 function onRunChanged() { renderStatus(); renderComposerState(); renderSide(); renderResume(); }
 /* ---------------------------------------------------------------- streaming */
 // Deltas carry their offset in the reply, so pieces seeded from /api/state and pieces from the event stream
@@ -1383,9 +1429,9 @@ function applyDelta(id, d, seq) {
   S.live.set(id, { text: next, seq });
   liveChanged(id);
 }
-// Not debounced: during a stream the next piece always comes before a debounce ends, so it would never run.
-let resyncTimer = 0;
-function resync() { if (!resyncTimer) resyncTimer = setTimeout(() => { resyncTimer = 0; refreshState().catch(() => {}); }, 150); }
+// Not debounced: while agents work the next event always comes before a debounce ends, so it would never run.
+function refreshWithin(ms) { let t = 0; return () => { if (!t) t = setTimeout(() => { t = 0; refreshState().catch(() => {}); }, ms); }; }
+const resync = refreshWithin(150), refreshCaseSoon = refreshWithin(2000); // redrawing a case of thousands of records takes a while
 function seedLive(st) {
   const live = st.live || {};
   for (const [id, v] of Object.entries(live)) {
@@ -1516,12 +1562,15 @@ function settleSubs(st) {
   if (!st || st.running) return;
   for (const m of st.subagents || []) {
     const s = S.subs.get(m.id);
-    if (s && ["running", "queued"].includes(s.status)) Object.assign(s, { status: m.status, report: m.last_report || s.report });
+    if (!s || !["running", "queued"].includes(s.status)) continue;
+    Object.assign(s, { status: m.status, report: m.last_report || s.report });
+    if (S.insp.thread === s.id) renderInspSoon(); // its open calls are shown as cut off
   }
 }
 function applyState(st) {
   if (S.st && S.st.case.id !== st.case.id) { location.reload(); return false; }
   const prevCase = S.st ? JSON.stringify(S.st.case) : "";
+  clearTimeout(S.caseTimer);
   S.st = st;
   S.running = st.running; S.runLabel = st.run_label;
   if (st.telemetry && st.telemetry.agent_id) S.telemetry = st.telemetry;
@@ -1551,10 +1600,18 @@ async function fetchState() {
   return st;
 }
 async function refreshState() {
-  const st = await fetchState();
+  const st = await fetchState(), shown = S.st && S.st.case, next = st.case;
   const caseChanged = applyState(st);
+  if (caseChanged && shown) st.case = shown; // until showCase
   renderSide(); renderHeader(); renderBanner(); renderResume(); renderStatus(); renderComposerState(); renderSubframe();
-  if (caseChanged && !S.insp.thread) renderInsp();
+  if (caseChanged) showCase(next);
+}
+// Not while the mouse is on a button of the case: a finding that comes in above would move another one under it, and take
+// the verdict meant for this one. Until then the panel keeps the case as it is, whatever else redraws it.
+function showCase(c) {
+  if (document.querySelector("#insp .insp-body button:hover")) { S.caseTimer = setTimeout(showCase, 300, c); return; }
+  S.st.case = c;
+  if (!S.insp.thread) updateCase();
 }
 const scheduleRefresh = debounce(() => refreshState().catch(() => {}), 250);
 async function refreshConvs() { try { const d = await api("/api/conversations"); S.convs = d.conversations; renderSide(); } catch (e) { /* ignore */ } }
@@ -1567,7 +1624,10 @@ function connect() {
   es.onopen = () => {
     const again = S.wasConnected; S.wasConnected = true;
     if (!S.connected) { S.connected = true; renderStatus(); }
-    if (again) scheduleRefresh(); // streamed text sent while we were away is not in the backlog; state carries it
+    if (again) { // streamed text sent while we were away is not in the backlog; state has it, maybe a new reply
+      for (const v of S.live.values()) v.text = "";
+      scheduleRefresh();
+    }
   };
   es.onerror = () => {
     S.connected = false; renderStatus(); es.close();
@@ -1708,6 +1768,22 @@ function renderInsp() {
   restoreFocus(box, focus);
   syncDrawers();
 }
+// New records go in between those on screen: what did not change stays, with its focus, text selection and typed note.
+function updateCase() {
+  const box = $("insp"), now = el("div");
+  if (box.hidden || !$("case-panel")) { renderInsp(); return; }
+  renderCase(now);
+  // the Report tab is still empty here (it loads by itself): the report on screen stays, plan_saved brings a new one
+  keepFocus(box, () => [...now.children].forEach((n, i) => { if (n.firstChild) putChildren(box.children[i], n); }));
+}
+function putChildren(old, now) {
+  let at = old.firstChild;
+  for (const n of [...now.children]) {
+    if (at && at.dataset.ref === n.dataset.ref && at.innerHTML === n.innerHTML) at = at.nextSibling;
+    else old.insertBefore(n, at);
+  }
+  while (at) { const next = at.nextSibling; at.remove(); at = next; }
+}
 function inspClose() { return el("button", { type: "button", class: "btn btn-ghost icon-btn", "aria-label": "Close panel", title: "Close (Ctrl+.)", onclick: toggleInsp }, icon("x")); }
 function renderCase(box) {
   const c = S.st.case;
@@ -1728,7 +1804,21 @@ function caseFindings(body, c) {
   if (!c.findings.length) { body.append(el("div", { class: "empty", text: "No findings yet. Subagents record them as they confirm activity." })); return; }
   const verdicts = [["tp", "True positive"], ["fp", "False positive"], ["benign", "Benign"], ["inconclusive", "Inconclusive"]];
   for (const f of [...c.findings].sort((a, b) => SEV_ORDER.indexOf(a.severity) - SEV_ORDER.indexOf(b.severity))) {
-    const note = el("input", { type: "text", placeholder: "Verdict note (optional)", "aria-label": "Verdict note" });
+    const note = el("input", { type: "text", placeholder: "Verdict note (optional)", "aria-label": `Verdict note for ${f.id}`,
+      value: S.verdictDrafts.get(f.id) || "", oninput: () => S.verdictDrafts.set(f.id, note.value) });
+    let sending = "";
+    const judge = async (v, label) => {
+      const text = note.value;
+      if (sending === v || (!sending && f.verdict === v && !text.trim())) return; // already given: again without a note would erase the saved one
+      sending = v;
+      try {
+        await api("/api/verdict", { finding_id: f.id, verdict: v, note: text });
+        if (S.verdictDrafts.get(f.id) === text) S.verdictDrafts.delete(f.id);
+        Object.assign(S.st.case.findings.find((x) => x.id === f.id) || {}, { verdict: v, verdict_note: text });
+        toast(`${f.id}: ${label}`); renderInsp(); scheduleRefresh();
+      } catch (e) { toast(e.message, true); }
+      sending = "";
+    };
     body.append(el("div", { class: "card finding", "data-ref": f.id },
       el("div", { class: "top" }, el("span", { class: "sev " + f.severity, text: f.severity }), el("span", { class: "mono muted", text: f.id }),
         el("span", { class: "muted small", css: { marginLeft: "auto" }, text: f.confidence ? `Confidence ${f.confidence}` : "" })),
@@ -1740,9 +1830,8 @@ function caseFindings(body, c) {
         el("ul", { css: { margin: "4px 0 0", paddingLeft: "18px", fontSize: "13px", color: "var(--text-2)" } }, f.recommended_actions.map((a) => el("li", { text: a })))) : null,
       el("div", { class: "label", css: { marginTop: "12px" }, text: f.verdict && f.verdict !== "unreviewed" ? `Your verdict${f.verdict_note ? " · " + f.verdict_note : ""}` : "Your verdict" }),
       el("div", { class: "verdicts", role: "group", "aria-label": "Verdict", css: { marginTop: "6px" } }, verdicts.map(([v, label]) =>
-        el("button", { type: "button", class: (f.verdict === v ? "on " : "") + v, "aria-pressed": String(f.verdict === v), onclick: async () => {
-          try { await api("/api/verdict", { finding_id: f.id, verdict: v, note: note.value }); toast(`${f.id}: ${label}`); scheduleRefresh(); } catch (e) { toast(e.message, true); }
-        } }, label))),
+        el("button", { type: "button", class: (f.verdict === v ? "on " : "") + v, "aria-pressed": String(f.verdict === v), "aria-label": `${label}, ${f.id}`,
+          onclick: () => judge(v, label) }, label))),
       el("div", { css: { marginTop: "8px" } }, note)));
   }
 }
@@ -1863,7 +1952,7 @@ function planActions(name, withView = true) {
 function planCard(f, inPanel) {
   const meta = inPanel ? [f.mtime ? fmtRel(f.mtime) : null, f.kind === "plan" ? (f.hunted ? "hunted" : "not hunted yet") : null,
     f.edited ? "edited by you" : null].filter(Boolean).join(" · ") : "";
-  return el("div", { class: "file-card" + (inPanel ? " in-panel" : "") },
+  return el("div", { class: "file-card" + (inPanel ? " in-panel" : ""), "data-ref": f.name },
     el("div", { class: "head" }, el("span", { class: "ic" }, icon("file", 16)), el("span", { class: "kind", text: PLAN_KIND[f.kind] || "File" }),
       el("span", { class: "mono name", title: f.path || f.name, text: f.name })),
     f.title ? el("div", { class: "title", text: f.title }) : null,
@@ -1923,8 +2012,9 @@ function renderThread(box, s) {
         } }, icon("steer", 14), "Send guidance"), stopButton(s))));
   }
   if (isWaiting(s)) {
-    const p = [...S.pending.values()].find((x) => agentOf(x.why) === s.expert);
+    const p = [...S.pending.values()].find((x) => x.agent_id === s.id);
     body.append(el("div", { class: "approval" }, el("div", { class: "head" }, icon("shield", 18), el("strong", { text: `Waiting for your approval · ${toolLabel(p.tool)}` })),
+      againCard(p.why),
       el("div", { class: "toolbar" }, el("button", { type: "button", class: "btn btn-primary btn-sm", onclick: () => openApproval(p.id) }, "Review"))));
   }
   const acts = el("div", { class: "thread-sec" }, el("div", { class: "label", text: "Activity" }));
@@ -1938,9 +2028,9 @@ function renderThread(box, s) {
       const st = threadRow(list, toolIcon(d.tool), toolLabel(d.tool), argSummary(d.args), !d.allowed, (x) => toolDetail(x));
       st.args = d.args; st.decision = d; shown++;
       if (!d.allowed) setEnd(st, el("span", { class: "chip red", text: "Not run" }));
-      else { setEnd(st, tierChip(d.tier), el("span", { class: "spin" })); queuePending(pend, "x", d.tool, st); }
+      else { setEnd(st, tierChip(d.tier), el("span", { class: "spin" })); queuePending(pend, d, st); }
     } else if (e.kind === "result") {
-      const st = takePending(pend, "x", d.tool);
+      const st = takePending(pend, d);
       if (st) { st.result = d; setEnd(st, tierChip(st.decision.tier), d.error ? el("span", { class: "chip red", text: "Error" }) : el("span", { text: `${d.seconds} s` })); }
     } else if (e.kind === "text") { threadRow(list, "chat", firstLine(d.text, 200), "", false, d.text.length > 200 ? () => md(d.text) : null, true); shown++; }
     else if (e.kind === "skill_used") { threadRow(list, "book", `Loaded skill ${d.skill}`, `v${d.version}`); shown++; }
@@ -1948,6 +2038,7 @@ function renderThread(box, s) {
     else if (e.kind === "steer") { threadRow(list, "steer", "Your guidance", firstLine(d.message, 200)); shown++; }
     else if (e.kind === "message") { threadRow(list, "chat", "Follow-up from Mordecai", firstLine(d.message, 200), false, () => md(d.message)); shown++; }
   }
+  if (!run) endPending(pend);
   const lv = S.live.get(s.id);
   if (!shown && lv && lv.text) list.hidden = true; // nothing logged yet: the live text below is all there is
   else if (!shown) list.append(el("div", { class: "muted small", css: { padding: "8px 10px" }, text: run ? "Starting…" : "No activity was recorded in this session for this subagent." }));
@@ -1979,7 +2070,7 @@ function threadRow(list, ic, what, detail, denied, body, note) {
     note ? null : el("span", { class: "detail", text: detail || "" }), st.end].filter(Boolean));
   const toggle = expandable && note ? el("button", { type: "button", class: "chev-btn", "aria-expanded": "false", "aria-label": "Show the full text" }, icon("chevR", 14)) : null;
   if (toggle) row.append(toggle);
-  const wrap = el("div", {}, row);
+  const wrap = el("div", { "data-ref": `row-${list.children.length}` }, row);
   if (expandable) row.addEventListener("click", (e) => {
     if (toggle && e.target.closest(".file-ref, .cite")) return;
     const open = !st.bodyEl;
@@ -2039,7 +2130,7 @@ function recordBar(s) {
 }
 function replacedNote(r) { return r.replaced.length ? `; it replaces ${r.replaced.map((i) => "M" + i).join(", ")}` : ""; }
 function memoryReviewCard(m, page, advice = "") {
-  const card = el("div", { class: "card" });
+  const card = el("div", { class: "card", "data-ref": `M${m.id}` });
   const done = () => { renderPage(page); scheduleRefresh(); };
   const act = (a, label, cls) => el("button", { type: "button", class: "btn btn-sm " + (cls || ""), onclick: async () => {
     try { const r = await api("/api/memory/" + m.id, { action: a, updated: m.updated }); toast(a === "promote" ? `M${m.id} approved` + replacedNote(r) : `M${m.id} rejected`); done(); } catch (e) { toast(e.message, true); } } }, label);
@@ -2125,7 +2216,7 @@ function toolProposalCard(p, sandbox) {
   const grants = binary ? `tool_${p.name}: policy tier ${tier}, for ${(spec.experts || []).join(", ")}`
     : p.kind === "openapi" ? Object.entries(spec.operations || {}).map(([op, d]) => `api_${p.name}__${op}: ${(d.resolved || {}).method} ${spec.base_url}${(d.resolved || {}).path} · policy tier ${d.tier}, for ${(d.experts || []).join(", ")}`).join("\n")
     : Object.entries(spec.tools || {}).map(([t, d]) => `${spec.server}__${t}: policy tier ${d.tier}, for ${(d.experts || []).join(", ")}`).join("\n");
-  return el("div", { class: "card", css: { display: "flex", flexDirection: "column", gap: "8px" } },
+  return el("div", { class: "card", "data-ref": `${p.name} #${p.n}`, css: { display: "flex", flexDirection: "column", gap: "8px" } },
     el("div", { css: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } }, el("strong", { class: "mono", text: `${p.name} #${p.n}` }),
       el("span", { class: "chip", text: binary ? "tool" : p.kind === "openapi" ? "API" : "MCP server" }), binary ? el("span", { class: "chip", text: spec.risk }) : null,
       el("span", { class: "chip" + (tier === "approve" ? " warn" : ""), text: `tier ${tier}` }),
@@ -2245,7 +2336,7 @@ const PAGES = {
     for (const m of rows) {
       const act = (a, label, cls) => el("button", { type: "button", class: "btn btn-sm " + (cls || ""), onclick: async () => {
         try { const r = await api("/api/memory/" + m.id, { action: a, updated: m.updated }); if (r.replaced.length) toast(`M${m.id} approved` + replacedNote(r)); renderPage("memory"); scheduleRefresh(); } catch (e) { toast(e.message, true); } } }, label);
-      list.append(el("div", { class: "card" },
+      list.append(el("div", { class: "card", "data-ref": `M${m.id}` },
         el("div", { css: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } }, el("span", { class: "mono muted", text: `M${m.id}` }), el("strong", { text: m.title }),
           el("span", { class: "chip", css: { marginLeft: "auto" }, text: m.kind })),
         el("div", { class: "muted small", text: `${m.status} · from ${m.source}${m.case_id ? " in " + m.case_id : ""} · helpful ${m.helpful}, misleading ${m.unhelpful} · used ${m.uses}` }),
@@ -2297,7 +2388,7 @@ const PAGES = {
       const status = String(S.st.connectors[n]);
       const ok = status.startsWith("connected");
       const mine = tools.filter((t) => t.server === n);
-      grid.append(el("div", { class: "card", css: { display: "flex", flexDirection: "column", gap: "8px" } },
+      grid.append(el("div", { class: "card", "data-ref": n, css: { display: "flex", flexDirection: "column", gap: "8px" } },
         el("div", { css: { display: "flex", alignItems: "center", gap: "8px" } }, el("span", { class: "dot " + (ok ? "ok" : "red") }), el("strong", { text: SERVER_NAMES[n] || n }),
           el("span", { class: "mono muted", css: { marginLeft: "auto", fontSize: "11.5px" }, text: n })),
         el("div", { class: "small", css: { color: ok ? "var(--text-3)" : "var(--red-hi)" }, text: status }),
@@ -2557,7 +2648,7 @@ function skillsReview(root, data, page = "skills") {
   if (!data.pending.some((v) => v.id === S.skillsSel)) S.skillsSel = data.pending[0].id;
   const v = data.pending.find((x) => x.id === S.skillsSel);
   const list = el("div", { class: "list-col" }, data.pending.map((p) =>
-    el("button", { type: "button", class: "prop" + (p.id === v.id ? " on" : ""), "aria-pressed": String(p.id === v.id), onclick: () => { S.skillsSel = p.id; renderPage(page); } },
+    el("button", { type: "button", id: `prop-${p.id}`, class: "prop" + (p.id === v.id ? " on" : ""), "aria-pressed": String(p.id === v.id), onclick: () => { S.skillsSel = p.id; renderPage(page); } },
       el("span", { css: { display: "flex", alignItems: "center", gap: "8px", width: "100%" } }, el("span", { class: "mono", css: { fontWeight: "500" }, text: p.name }),
         el("span", { class: "chip", css: { marginLeft: "auto" }, text: p.active_version ? `v${p.active_version} → v${p.version}` : "new" })),
       el("span", { class: "small", css: { color: "var(--text-2)" }, text: firstLine(p.change_note, 120) }),
@@ -2576,7 +2667,7 @@ function skillsReview(root, data, page = "skills") {
   } }, "Reject");
   const diff = el("div", { class: "diff", role: "region", "aria-label": "Changes to the procedure" },
     parseDiff(v.diff).map(([cls, sign, text]) => el("div", { class: "dl" + (cls ? " " + cls : "") }, el("span", { class: "sg", text: sign }), el("span", { class: "tx", text: text || " " }))));
-  const detail = el("div", { class: "detail-col card fade", css: { padding: "0" } },
+  const detail = el("div", { class: "detail-col card fade", "data-ref": `${v.name} v${v.version}`, css: { padding: "0" } },
     el("div", { css: { padding: "16px 18px", borderBottom: "1px solid var(--line)", display: "flex", flexDirection: "column", gap: "6px" } },
       el("div", { css: { display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" } }, el("h2", { class: "mono", css: { fontSize: "15px", fontWeight: "500" }, text: v.name }),
         el("span", { class: "chip", text: v.active_version ? `v${v.active_version} → v${v.version}` : "New skill · v1" }), el("span", { class: "chip", text: v.expert })),
@@ -2609,7 +2700,7 @@ function skillsAll(root, skills) {
             x.status === "superseded" ? el("button", { type: "button", class: "btn btn-sm", onclick: () => skillAction(s.name, "rollback", x.version) }, "Roll back to this") : null))));
       versions.hidden = false;
     };
-    tb.append(el("tr", {},
+    tb.append(el("tr", { "data-ref": s.name },
       el("td", { css: { minWidth: "260px" } }, el("button", { type: "button", class: "btn btn-ghost btn-sm mono", css: { padding: "0", height: "auto", fontWeight: "500", color: "var(--text)" }, onclick: toggle }, s.name),
         el("div", { class: "muted small", text: s.description || "" })),
       el("td", { text: s.expert }), el("td", { class: "mono", text: s.active_version ? `v${s.active_version}` : "-" }),
@@ -2623,7 +2714,7 @@ function skillsAll(root, skills) {
 function skillsWeak(root, weak) {
   if (!weak.length) { root.append(el("div", { class: "empty", text: "No skill is failing more often than it works." })); return; }
   for (const s of weak) {
-    root.append(el("div", { class: "card", css: { borderColor: "var(--red-line)", display: "flex", flexDirection: "column", gap: "8px" } },
+    root.append(el("div", { class: "card", "data-ref": s.name, css: { borderColor: "var(--red-line)", display: "flex", flexDirection: "column", gap: "8px" } },
       el("div", { class: "toolbar" }, el("span", { class: "mono", css: { fontWeight: "500" }, text: s.name }), el("span", { class: "chip", text: `v${s.active_version} · ${s.expert}` }),
         el("span", { class: "chip red", css: { marginLeft: "auto" }, text: s.track_record })),
       el("div", { class: "small", css: { color: "var(--text-2)" }, text: s.description || "" }),
@@ -2688,7 +2779,7 @@ function openDialog(o) {
   $("overlays").append(ov);
   handle.el = dlg; handle.close = close;
   S.dialogs.push(handle);
-  setTimeout(() => { const f = dlg.querySelector("input, textarea, .btn-primary, button:not(.icon-btn)"); if (f) f.focus(); }, 0);
+  setTimeout(() => { const f = dlg.querySelector(".ask-args, input, textarea, .btn-primary, button:not(.icon-btn)"); if (f) f.focus(); }, 0);
   return handle;
 }
 function trapFocus(e, dlg) {

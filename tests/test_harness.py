@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -23,6 +24,7 @@ from mordecai.llm.base import LLMResponse, ToolCall, parse_text_tool_calls, to_t
 from mordecai.llm.openai_compat import OpenAICompatBackend  # noqa: E402
 from mordecai.memory import Memory  # noqa: E402
 from mordecai.policy import PolicyGate  # noqa: E402
+from mordecai.tools.registry import CURRENT_CALL, Tool, ToolExecutor, ToolRegistry, call_digest, schema  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -194,6 +196,73 @@ def test_audit_tamper_detected(tmp_path):
     assert not ok and "line 2" in msg
 
 
+def test_each_result_names_its_call(tmp_path):
+    """Two calls of one tool, the first ending last, with one id from the model server: the feed's events and the audit
+    log still say which result belongs to which call."""
+    (tmp_path / "p.yaml").write_text(yaml.safe_dump({"default_tier": "auto", "rules": [], "scope": {"enforce": False}}))
+    log, events, reg = AuditLog(tmp_path / "a.jsonl", "op"), [], ToolRegistry()
+
+    async def run():
+        second = asyncio.Event()
+
+        async def look(host):
+            if host == "ws01":
+                await asyncio.wait_for(second.wait(), 5)
+            second.set()
+            return f"seen {host}"
+
+        reg.add(Tool("look", "Look.", schema({"host": {"type": "string"}}), look))
+        ex = ToolExecutor(reg, PolicyGate(tmp_path / "p.yaml", log, None), log, tmp_path / "spill", 2000,
+                          lambda k, d: events.append((k, d)))
+        await asyncio.gather(*[ex.execute(ToolCall("call_0", "look", {"host": h}), "lead", "", reg.specs()) for h in ("ws01", "ws02")])
+
+    asyncio.run(run())
+    asked = {d["call_id"]: d["args"]["host"] for k, d in events if k == "decision"}
+    results = [(asked[d["call_id"]], d["preview"]) for k, d in events if k == "result"]
+    assert results == [("ws02", "seen ws02"), ("ws01", "seen ws01")]
+    rec = [json.loads(x) for x in (tmp_path / "a.jsonl").read_text().splitlines()]
+    asked = {r["data"]["call_id"]: r["data"]["arguments"]["host"] for r in rec if r["event"] == "policy_decision"}
+    results = [(asked[r["data"]["call_id"]], r["data"]["sha256"]) for r in rec if r["event"] == "tool_result"]
+    assert results == [(h, hashlib.sha256(f"seen {h}".encode()).hexdigest()) for h in ("ws02", "ws01")]
+    assert verify(tmp_path / "a.jsonl")[0]
+
+
+def test_arguments_get_their_declared_type(tmp_path):
+    """Local models send a number for text, or one value for a list. What is clear is converted before the policy decides,
+    the rest is refused by name. The call's key stays the one an earlier version gave it, so an interrupted call resumes."""
+    (tmp_path / "p.yaml").write_text(yaml.safe_dump({"default_tier": "auto", "rules": [], "scope": {"enforce": False}}))
+    log, ran, decided, reg = AuditLog(tmp_path / "a.jsonl", "op"), [], [], ToolRegistry()
+    S = {"type": "string"}
+    params = schema({"text": S, "why": S, "tags": {"type": "array", "items": S},
+                     "ids": {"type": "array", "items": {"type": "integer"}}, "n": {"type": "integer"}, "on": {"type": "boolean"}, "more": {"type": "object"}}, ["text", "tags"])
+    for name, server in (("take", ""), ("so__take", "so"), ("tool_take", "")):
+        reg.add(Tool(name, "", params, lambda **kw: ran.append((CURRENT_CALL.get().digest, kw)), server=server))
+    reg.add(Tool("open_args", "", {"type": "object", "properties": {}, "additionalProperties": {}},
+                 lambda **kw: ran.append((CURRENT_CALL.get().digest, kw))))
+    reg.add(Tool("ready", "", params, lambda **kw: ran.append((CURRENT_CALL.get().digest, kw)),
+                 prepare=lambda a: {**a, "text": a["text"].lower()}))
+    ex = ToolExecutor(reg, PolicyGate(tmp_path / "p.yaml", log, None), log, tmp_path / "spill", 2000,
+                      lambda k, d: decided.append(d.get("args")) if k == "decision" else None)
+
+    def run(name, args):
+        return asyncio.run(ex.execute(ToolCall("c", name, args), "lead", "", reg.specs()))
+
+    given = {"text": 5, "why": None, "tags": "T1078", "ids": "[1, 2]", "n": "3", "on": "false", "more": '{"a": 1}'}
+    typed = {"text": "5", "tags": ["T1078"], "ids": [1, 2], "n": 3, "on": False, "more": {"a": 1}}
+    for name, args, want, key in (
+            ("take", given, typed, given), ("so__take", given, given, given), ("tool_take", given, given, given),
+            ("open_args", given, given, given),
+            ("ready", {"text": "WS01", "tags": None, "n": 3.0, "why": ""}, {"text": "ws01", "tags": [], "n": 3, "why": ""},
+             {"text": "ws01", "tags": None, "n": 3.0, "why": ""})):
+        assert not run(name, args)[1]
+        assert repr(ran) == repr([(call_digest(name, key), want)]) and repr(decided[-1]) == repr(want)  # 3 is not 3.0 here
+        ran.clear()
+    for arg, value in (("text", None), ("text", {"a": 1}), ("n", 3.5), ("n", True), ("n", "nan"), ("on", "maybe"), ("ids", "M1"),
+                       ("more", "x")):
+        out, err = run("take", {"text": "x", "tags": [], arg: value})
+        assert err and f"take: {arg} must be of type {params['properties'][arg]['type']}" in out and not ran
+
+
 def test_policy_observe_posture_and_args(tmp_path):
     log = AuditLog(tmp_path / "a.jsonl", "op")
 
@@ -272,13 +341,19 @@ def test_openai_compat_parsing():
         assert body["tools"][0]["function"]["name"] == "case_summary"
         return httpx.Response(200, json={"choices": [{"finish_reason": "tool_calls", "message": {
             "content": None, "tool_calls": [{"id": "a", "type": "function",
-                                             "function": {"name": "case_summary", "arguments": "{}"}}]}}],
+                                             "function": {"name": "case_summary", "arguments": "{}"}},
+                                            {"id": "b", "type": "function",
+                                             "function": {"name": "case_summary", "arguments": "[]"}}]}}],
             "usage": {"prompt_tokens": 5, "completion_tokens": 2}})
 
     b = OpenAICompatBackend(ModelProfile(name="t", provider="openai_compat", model="m", base_url="http://x/v1"))
     b.client = httpx.AsyncClient(base_url="http://x/v1", transport=httpx.MockTransport(handler))
     r = asyncio.run(b.chat([{"role": "user", "content": "hi", "_private": 1}], [ToolSpec("case_summary", "d", {"type": "object"})]))
     assert r.tool_calls[0].name == "case_summary" and r.usage["input"] == 5
+    assert not r.tool_calls[0].parse_error and r.tool_calls[1].parse_error
+    assert parse_text_tool_calls('<tool_call>{"name":"case_summary","arguments":[]}</tool_call>')[1][0].parse_error
+    call = parse_text_tool_calls('<tool_call>{"name":"case_summary","arguments":null}</tool_call>')[1][0]
+    assert call.arguments == {} and not call.parse_error  # none given
 
 
 def test_memory_candidates_and_ranking(tmp_path):
@@ -287,6 +362,16 @@ def test_memory_candidates_and_ranking(tmp_path):
     m.add("query", "SPL failed logons agent", "index=wineventlog EventCode=4625 agent version", source="agent")
     assert [h["id"] for h in m.search("failed logons 4625")] == [a]
     assert len(m.search("failed logons 4625", include_candidates=True)) == 2
+
+
+def test_a_failed_memory_write_leaves_the_database_free(tmp_path):
+    m, other = Memory(tmp_path / "m.db"), Memory(tmp_path / "m.db")
+    mid = m.add("lesson", "one", "text")
+    other.db.execute("PRAGMA busy_timeout=0")
+    with pytest.raises(OverflowError):
+        m.feedback(2**70, True)  # an id no row can have
+    m.get(mid)
+    assert other.add("lesson", "two", "text") and m.add("lesson", "three", "text")
 
 
 def test_splunk_blocks_write_commands(monkeypatch):
@@ -324,3 +409,73 @@ def test_empty_reply_gets_a_nudge_not_a_silent_end(tmp_path, monkeypatch):
     nudges = [m for m in msgs if m["role"] == "user" and m["content"].startswith("[Harness] Your last reply was empty")]
     assert len(nudges) == 2
     assert not [m for m in msgs if m["role"] == "assistant" and not (m.get("content") or "").strip() and not m.get("tool_calls")]
+
+
+def test_calls_with_one_id_each_run_and_keep_their_own_result(tmp_path, monkeypatch):
+    """Some servers give the calls of one reply the same id, or none."""
+    class Backend(ScriptedBackend):
+        async def chat(self, messages, tools, on_delta=None):
+            resp = await super().chat(messages, tools, on_delta)
+            for c, tc, cid in zip(resp.tool_calls, resp.assistant_message.get("tool_calls") or [], ("call_0", "call_0", "", "")):
+                c.id = tc["id"] = cid
+            return resp
+
+    notes = ["first", "second", "third", "fourth"]
+    monkeypatch.setattr(agent_mod, "make_backend", lambda profile: Backend(
+        {"lead": [("Noted.", [("case_add_note", {"text": n}) for n in notes])]}))
+
+    async def go():
+        h = agent_mod.Harness(load_config(write_config(tmp_path)), "IDS-1", interactive=False)
+        await h.start(new=True)
+        try:
+            await h.investigate("note these")
+            assert [n["text"] for n in h.case.data["notes"]] == notes
+            step = next(m for m in h.lead.messages if m.get("tool_calls"))
+            ids = [tc["id"] for tc in step["tool_calls"]]
+            results = [m for m in h.lead.messages if m["role"] == "tool"]
+            assert ids[0] == "call_0" and len(set(ids)) == 4 and all(ids)
+            assert [m["tool_call_id"] for m in results] == ids  # what goes back to the server matches
+            assert [f"NOT-000{i}" in m["content"] for i, m in enumerate(results, 1)] == [True] * 4
+            # a step an older version saved with one id for two calls: both run, neither gets the other's result
+            step = {**step, "tool_calls": [{**tc, "id": "call_0"} for tc in step["tool_calls"][:2]]}
+            step["tool_calls"].append({**step["tool_calls"][0], "id": "other"})
+            state = {**h.lead.export_state(), "_revision": h.lead.revision,
+                     "partial": {"call_0": ["saved", False], "other": ["complete", False]}}
+            h.lead.restore({**state, "messages": [{"role": "user", "content": "note these"}, step]})
+            await h.lead.resume()
+            assert [n["text"] for n in h.case.data["notes"]] == notes + notes[:2]
+            replies = [m["content"] for m in h.lead.messages if m["role"] == "tool"]
+            assert "saved" not in replies and replies[-1] == "complete"
+            # arguments that were cut off stay so: the call is refused, not run without them
+            step = {**step, "tool_calls": [{"id": "x", "type": "function", "function": {"name": "case_summary", "arguments": '{"max": 3'}}]}
+            h.lead.restore({**state, "_revision": h.lead.revision, "partial": {}, "messages": [{"role": "user", "content": "go on"}, step]})
+            await h.lead.resume()
+            assert "invalid JSON" in next(m["content"] for m in h.lead.messages if m["role"] == "tool")
+        finally:
+            await h.close()
+
+    asyncio.run(go())
+
+
+def test_resume_keeps_invalid_calls_refused(tmp_path):
+    class Backend(ScriptedBackend):
+        async def chat(self, *args, **kwargs):
+            reply = await super().chat(*args, **kwargs)
+            if reply.tool_calls:
+                reply.tool_calls[0].parse_error = "invalid JSON arguments"
+            return reply
+
+    async def go():
+        (tmp_path / "policy.yaml").write_text("default_tier: auto")
+        log, reg, ran = AuditLog(tmp_path / "audit.jsonl", "op"), ToolRegistry(), []
+        reg.add(Tool("list_items", "", schema({}), lambda: ran.append(True)))
+        ex = ToolExecutor(reg, PolicyGate(tmp_path / "policy.yaml", log, None), log, tmp_path, 1000)
+        model = Backend({"lead": [("Checking", [("list_items", {}), ("list_items", ["one"])])]})
+        agent = agent_mod.Agent("lead", "", model, ex, reg.specs(), 2, lambda *a: None)
+        await agent._step(agent.tools)
+        agent.restore(json.loads(json.dumps(agent.export_state())))
+        await agent.resume()
+        assert not ran
+        assert [m["_is_error"] for m in agent.messages if m["role"] == "tool"] == [True, True]
+
+    asyncio.run(go())

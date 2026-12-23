@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from mordecai import agent as agent_mod  # noqa: E402
 from mordecai.audit import verify  # noqa: E402
 from mordecai.config import load_config  # noqa: E402
 from mordecai.history import ChatStore  # noqa: E402
+from mordecai.memory import Memory  # noqa: E402
 from mordecai.skills import SkillStore  # noqa: E402
 from mordecai.web.app import Dashboard, create_app  # noqa: E402
 
@@ -241,7 +243,7 @@ def test_skill_learning_loop(tmp_path, monkeypatch):
             ("It missed DNS beacons; proposing a fix.",
              [("skill_update", {"name": "zeek-beacon-triage", "body": BODY2, "change_note": "missed a DNS-only beacon on host B7"})]),
             ("done", [("submit_report", {"status": "completed", "summary": "found DNS beacon",
-                                         "skills_used": [{"name": "zeek-beacon-triage", "worked": False, "note": "missed DNS beacons"}]})]),
+                                         "skills_used": [{"name": "zeek-beacon-triage", "worked": "false", "note": "missed DNS beacons"}]})]),
         ],
     }
     fake = ScriptedBackend(scripts)
@@ -255,7 +257,7 @@ def test_skill_learning_loop(tmp_path, monkeypatch):
         sa1 = h.subagents["SA-001"]
         # agent-written skill is a candidate: not in anyone's brief until an analyst approves it
         assert store.get("zeek-beacon-triage")["active_version"] is None
-        assert any("only the orchestrator can write skills for another expert" in t for t in tool_outputs(sa1.agent.messages))
+        assert any("skill_create does not have the argument(s) for_expert" in t for t in tool_outputs(sa1.agent.messages))
         assert "zeek-beacon-triage" not in store.index_block("network_analyst", "beacon zeek")
         v1 = store.pending()[0]
         assert v1["name"] == "zeek-beacon-triage" and v1["author"] == "SA-001" and v1["case_id"] == "SKL-1"
@@ -322,6 +324,29 @@ def test_skill_store_rules(tmp_path):
     other = SkillStore(tmp_path / "o.db")
     assert other.import_dir(tmp_path / "out", "op") == ["analyst-one v1"]
     assert other.get("analyst-one")["status"] == "active" and other.import_dir(tmp_path / "out", "op") == []
+
+
+def test_a_failed_skill_save_leaves_the_database_free(tmp_path):
+    st, memory = SkillStore(tmp_path / "m.db"), Memory(tmp_path / "m.db")  # the harness keeps both in one file
+    memory.db.execute("PRAGMA busy_timeout=0")
+    with pytest.raises(sqlite3.Error):
+        st.propose("ok-name", "network_analyst", "d", "b", case_id=[])  # a value sqlite cannot store
+    assert memory.add("lesson", "one", "text")
+    assert st.get("ok-name") is None and st.propose("ok-name", "network_analyst", "d", "b")["version"] == 1
+
+
+def test_a_failed_history_write_leaves_the_database_free(tmp_path):
+    store, other = ChatStore(tmp_path / "h.db"), sqlite3.connect(tmp_path / "h.db", timeout=0)
+    conv = store.create("C-1")["id"]
+    store.db.execute("PRAGMA busy_timeout=0")
+    other.execute("BEGIN IMMEDIATE")
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        store.append(conv, "s", "analyst_message", {}, 1.0)
+    other.rollback()
+    assert store.count(conv) == 0  # a read inside a transaction left open would keep the file locked
+    other.execute("UPDATE conversations SET title='renamed'")
+    other.commit()
+    assert store.append(conv, "s", "analyst_message", {}, 2.0) and store.count(conv) == 1
 
 
 def test_shipped_skills_refresh_only_while_untouched(tmp_path):

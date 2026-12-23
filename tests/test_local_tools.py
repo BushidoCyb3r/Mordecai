@@ -6,13 +6,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import io
 import json
 import os
 import re
 import shutil
 import sys
-import tarfile
 from pathlib import Path
 
 import httpx
@@ -21,7 +19,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_harness import ROOT, write_config  # noqa: E402
-from test_rules import make_zip  # noqa: E402
+from test_rules import make_bundle, make_zip  # noqa: E402
 
 from mordecai import cli, localtools, rulesets  # noqa: E402
 from mordecai.toolspecs import sha256_file  # noqa: E402
@@ -109,19 +107,22 @@ def test_a_bundle_carries_the_program_and_checks_it_again(tmp_path, monkeypatch)
     spec = {"url": str(src), "sha256": sha256_file(src), "format": "zip", "strip": "chainsaw", "dest": "tools/chainsaw",
             "bin": "chainsaw", "require_sha256": True}
     rulesets.fetch(data, "chainsaw", spec)
-    rulesets.bundle(data, {"chainsaw": spec}, tmp_path / "tools.tar.gz")
-    assert rulesets.import_bundle(there, tmp_path / "tools.tar.gz") == ["chainsaw"]
+    sets, tools = {"chainsaw": spec}, tmp_path / "tools.tar.gz"
+    _, sha = rulesets.bundle(data, sets, tools)
+    with pytest.raises(ValueError, match="--sha256"):  # nothing in the file itself proves the program
+        rulesets.import_bundle(there, tools, "", sets)
+    with pytest.raises(ValueError, match="not the download pinned here"):  # another version than this host's catalogue
+        rulesets.import_bundle(there, tools, sha, {"chainsaw": {**spec, "sha256": "0" * 64}})
+    with pytest.raises(ValueError, match="does not list 'chainsaw'"):  # a program is never a rule set
+        rulesets.import_bundle(there, tools, sha, rulesets.sources(ROOT / "config"))
+    forged = make_bundle(tmp_path / "forged.tar.gz", {"chainsaw": {**rulesets.lock(data)["chainsaw"], "bin": "tools/other/sh"}},
+                         {"data/tools/chainsaw/chainsaw": elf(62)})
+    with pytest.raises(ValueError, match="program tools/other/sh is not the one"):
+        rulesets.import_bundle(there, forged, sha256_file(forged), sets)
+    assert list(there.iterdir()) == []  # refused before anything was installed
+    assert rulesets.import_bundle(there, tools, sha, sets) == ["chainsaw"]
     assert os.access(there / "tools/chainsaw/chainsaw", os.X_OK) and (there / "tools/chainsaw/mappings/m.yml").is_file()
-    forged = tmp_path / "forged.tar.gz"  # a bundle whose program is outside its set is refused
-    with tarfile.open(forged, "w:gz") as tf:
-        tf.add(data / "tools/chainsaw", arcname="data/tools/chainsaw")
-        raw = json.dumps({"chainsaw": {"dest": "tools/chainsaw", "bin": "tools/other/sh"}}).encode()
-        info = tarfile.TarInfo(rulesets.LOCK)
-        info.size = len(raw)
-        tf.addfile(info, io.BytesIO(raw))
-    with pytest.raises(ValueError, match="not in the set"):
-        rulesets.import_bundle(tmp_path / "other", forged)
-    assert not (tmp_path / "other/tools/chainsaw").exists()  # refused before anything was installed
+    assert rulesets.lock(there)["chainsaw"]["bin"] == "tools/chainsaw/chainsaw"
 
 
 def test_fetched_programs_are_used_where_none_is_configured(tmp_path):
@@ -135,10 +136,18 @@ def test_fetched_programs_are_used_where_none_is_configured(tmp_path):
     (data / "tools/chainsaw/mappings").mkdir(parents=True)
     (data / "tools/chainsaw/mappings/sigma-event-logs-all.yml").write_text("x")
     (data / "tools/ez").mkdir(parents=True)
-    (data / rulesets.LOCK).write_text(json.dumps({"hayabusa": {"dest": "tools/hayabusa", "bin": "tools/hayabusa/hb"}}))
+    shutil.copy(ROOT / "config/local-tools.yaml", tmp_path / "config")
+    hb = {"dest": "tools/hayabusa", "bin": "tools/hayabusa/hb"}
+    (data / rulesets.LOCK).write_text(json.dumps({"hayabusa": hb, "file": hb}))
     f = load_config(path).forensics
+    assert "file" not in f["binaries"]  # not a program of the catalogue
     assert f["binaries"]["hayabusa"] == str(data / "tools/hayabusa/hb") and f["ez_tools_dir"] == str(data / "tools/ez")
     assert f["binaries"]["chainsaw_mapping"] == str(data / "tools/chainsaw/mappings/sigma-event-logs-all.yml")
+    local = tmp_path / "config" / "local-tools.local.yaml"
+    for mistake in ("sets: [hayabusa]", "sets: {", "sets: {hayabusa: x}"):  # Mordecai starts, without the fetched programs
+        local.write_text(mistake)
+        assert "hayabusa" not in load_config(path).forensics["binaries"]
+    local.unlink()
     raw = yaml.safe_load(path.read_text())
     raw["forensics"] = {"binaries": {"hayabusa": "/opt/approved/hayabusa"}, "ez_tools_dir": "/opt/ez"}
     path.write_text(yaml.safe_dump(raw))

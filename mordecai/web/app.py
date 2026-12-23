@@ -59,6 +59,7 @@ from ..history import LATER
 from ..tools.registry import CURRENT_CALL
 from ..config import HarnessConfig
 from ..memory import KINDS
+from ..utf8 import clean
 
 COOKIE = "mordecai_session"
 # broadcast live, never kept in the replay buffer. case_switched tells open pages to reload: kept, every page load
@@ -133,12 +134,19 @@ class Dashboard:
         elif kind in ("text", "telemetry"):  # the streamed reply is complete
             self.live.pop(str(data.get("agent_id") or ""), None)
         if kind not in EPHEMERAL:
+            if len(self.events) == self.events.maxlen:  # the oldest go: the first one kept says how many
+                old, last = self.events.popleft(), self.events.popleft()
+                n = old["data"]["omitted"] if old["kind"] == "history_truncated" else 1
+                self.events.appendleft({**last, "kind": "history_truncated", "data": {"omitted": n + 1}})
             self.events.append(ev)
         for q in list(self.subscribers):
             try:
                 q.put_nowait(ev)
-            except asyncio.QueueFull:
+            except asyncio.QueueFull:  # it stopped reading: it must connect again and ask for what it missed
                 self.subscribers.discard(q)
+                while not q.empty():
+                    q.get_nowait()
+                q.put_nowait(None)
 
     def end_streams(self) -> None:
         """End every open page's event stream; they never end by themselves."""
@@ -364,7 +372,13 @@ class Dashboard:
         ref = CURRENT_CALL.get()
         conv = h._conv()["id"]
         key = ref.key if ref else ""
-        row = h.history.approval_for_call(conv, key) if ref and ref.resumed else None
+        row = h.history.approval_for_call(conv, h.op["id"], key) if ref and ref.resumed and h.op else None
+        # Older requests can have the same key but show arguments from before type conversion. Keep a denial final.
+        if row and row["status"] != "denied_later" and json.dumps(row["arguments"], sort_keys=True) != json.dumps(arguments, sort_keys=True):
+            h.history.approval_update(row["id"], status="expired")
+            self.pending.pop(row["id"], None)
+            h.emit("approval_resolved", {"id": row["id"], "approved": False, "note": "asked again with the exact arguments"})
+            row = None
         if row and row["status"] in LATER and row["tool"] == tool:  # decided after the restart: apply it now
             ok = LATER[row["status"]]
             h.history.approval_update(row["id"], status="approved" if ok else "denied")
@@ -382,20 +396,20 @@ class Dashboard:
                                     "agent_id": entry["agent_id"], "call_key": key, "tool": tool, "arguments": arguments,
                                     "rationale": rationale, "why": why, "requested": entry["requested"]})
         self.pending[aid] = entry
-        h.emit("approval_request", self._public(entry))
         try:
+            h.emit("approval_request", self._public(entry))
             ok, note = await asyncio.wait_for(fut, self.approval_timeout_s)
             status = "approved" if ok else "denied"
         except asyncio.TimeoutError:
             ok, note, status = False, f"no analyst decision within {self.approval_timeout_s}s", "timeout"
         except asyncio.CancelledError:
-            self.pending.pop(aid, None)
             if not self.shutting_down:  # stopping the dashboard keeps it pending for after the restart
-                note = "operation stopped by analyst"
+                note = "the operation ended before a decision"
                 h.history.approval_update(aid, status="cancelled", note=note, decided=time.time())
                 h.emit("approval_resolved", {"id": aid, "approved": False, "note": note})
             raise
-        self.pending.pop(aid, None)
+        finally:
+            self.pending.pop(aid, None)
         by = entry.get("by") or ""  # "": nobody decided (a timeout)
         h.history.approval_update(aid, status=status, note=note[:2000], decided_by=by, decided=time.time())
         h.emit("approval_resolved", {"id": aid, "approved": ok, "note": note, "by": by})
@@ -403,7 +417,8 @@ class Dashboard:
 
     @staticmethod
     def _public(p: dict[str, Any]) -> dict[str, Any]:
-        return {k: v for k, v in p.items() if k != "future"}
+        # Format before the browser parses the numbers and rounds large integers.
+        return {k: v for k, v in p.items() if k != "future"} | {"args_json": json.dumps(p["arguments"], ensure_ascii=False, indent=2)}
 
     def resolve(self, aid: str, approve: bool, note: str, user: str = "") -> bool:
         p = self.pending.get(aid)
@@ -441,14 +456,21 @@ class Dashboard:
         self.run_label = label
 
         async def runner():
-            await stage(label, coro_factory, kind)
-            # a completed playbook run is reviewed by itself (learning.auto_retro), in the same run
-            if kind in ("investigation", "resume") and h.op is None and self.last_ok and (why := h.auto_retro_due(playbook)):
-                review = "retrospective (automatic)"
-                h.op_begin("retro", review)
-                self.run_label = review
-                h.emit("retro_auto", {"why": why})
-                await stage(review, h.retro, "retro")
+            try:
+                await stage(label, coro_factory, kind)
+                # a completed playbook run is reviewed by itself (learning.auto_retro), in the same run
+                if kind in ("investigation", "resume") and h.op is None and self.last_ok and (why := h.auto_retro_due(playbook)):
+                    review = "retrospective (automatic)"
+                    h.op_begin("retro", review)
+                    self.run_label = review
+                    h.emit("retro_auto", {"why": why})
+                    await stage(review, h.retro, "retro")
+            except Exception as e:  # the end could not be saved (a full disk): the page still learns that the run is over
+                self.emit("run_end", {"label": self.run_label, "ok": False, "text": f"{type(e).__name__}: {e}",
+                                      "stopped": bool(asyncio.current_task().cancelling())})
+            finally:
+                if h.op:  # its end could not be saved either
+                    h.op_end("failed", "the end of the run could not be saved")
 
         async def stage(label: str, coro_factory, kind: str) -> None:
             self.last_ok = False
@@ -471,16 +493,13 @@ class Dashboard:
                                        "text": "After the dashboard starts again, resume the operation from where it "
                                                "stopped, or end it."})
                 else:
-                    self._repair_all("operation stopped by analyst")
+                    h.repair_all("operation stopped by analyst")
                     h.op_end("stopped")
                     h.emit("run_end", {"label": label, "ok": False, "text": "Stopped by analyst.", "stopped": True})
             except Exception as e:  # surface backend/model failures to the GUI
-                self._repair_all(f"run failed: {type(e).__name__}")
+                h.repair_all(f"run failed: {type(e).__name__}")
                 h.op_end("failed", f"{type(e).__name__}: {e}")
                 h.emit("run_end", {"label": label, "ok": False, "text": f"{type(e).__name__}: {e}"})
-            finally:
-                if h.op:  # the ending above could not be saved (a full disk)
-                    h.op_end("failed", "the end of the run could not be saved")
 
         self.run_task = asyncio.create_task(runner())
         return True
@@ -501,15 +520,6 @@ class Dashboard:
         op = self.harness.end_interrupted(f"ended by {user}")
         self._load_interrupted()
         return bool(op)
-
-    def _repair_all(self, reason: str) -> None:
-        h = self.harness
-        if h.lead:
-            h.lead.repair(reason)
-        for sa in h.subagents.values():  # subagents cancelled mid-task keep a valid history for follow-ups
-            if sa.agent and sa.status in ("running", "queued"):
-                sa.status = "interrupted"
-                sa.agent.repair(reason)
 
     def learning(self, scope: str) -> tuple[list[dict[str, Any]], ...]:
         """What waits for review: (memory candidates, skill versions, tool proposals) from this conversation, this
@@ -774,7 +784,7 @@ def create_app(dash: Dashboard) -> Starlette:
 
     async def body(request: Request) -> dict[str, Any]:
         try:
-            data = await request.json()
+            data = clean(await request.json())
             owner = getattr(request.state, "case_owner", None)
             if owner and (dash.switching or owner is not dash.harness):
                 raise CaseChanged
@@ -802,7 +812,8 @@ def create_app(dash: Dashboard) -> Starlette:
             return JSONResponse({"error": "missing X-CA-Request header"}, 403)
         client = request.client.host if request.client else "?"
         now = time.time()
-        tries = dash.login_failures.setdefault(client, [])
+        counted = "127.0.0.1" if client.startswith("127.") else client  # this host can connect from any 127.x address
+        tries = dash.login_failures.setdefault(counted, [])
         tries[:] = [t for t in tries if now - t < 300]
         if len(tries) >= MAX_LOGIN_FAILURES:
             return JSONResponse({"error": "too many failed sign-ins; wait five minutes"}, 429)
@@ -825,7 +836,7 @@ def create_app(dash: Dashboard) -> Starlette:
             await asyncio.sleep(0.4)
             return JSONResponse({"error": "Sign-in failed: check the access token (it changes at every start), "
                                           "the username and the password"}, 401)
-        dash.login_failures.pop(client, None)
+        dash.login_failures.pop(counted, None)
         sid = dash.new_session(username, client)
         dash.harness.audit.record("dashboard_login", client=client, user=username, consent=bool(dash.ui["consent_text"]))
         resp = JSONResponse({"ok": True, "user": username})
@@ -879,7 +890,7 @@ def create_app(dash: Dashboard) -> Starlette:
                         break
                     try:
                         e = await asyncio.wait_for(q.get(), 15)
-                        if e is None:  # the dashboard is stopping (end_streams)
+                        if e is None:  # the dashboard is stopping, or this page fell too far behind
                             break
                         yield f"id: {e['seq']}\ndata: {json.dumps(e, default=str)}\n\n"
                     except asyncio.TimeoutError:
@@ -900,7 +911,7 @@ def create_app(dash: Dashboard) -> Starlette:
         ok, msg = verify(path, dash.harness.audit.key)
         limit = max(1, min(int(request.query_params.get("limit", "300")), 2000))  # lines[-0:] would be every line
         lines = path.read_text(encoding="utf-8").splitlines()[-limit:]
-        return JSONResponse({"verified": ok, "message": msg, "records": [json.loads(x) for x in lines][::-1]})
+        return JSONResponse({"verified": ok, "message": msg, "records": [clean(json.loads(x)) for x in lines][::-1]})
 
     async def local_tools(request: Request) -> Response:
         cfg = dash.harness.cfg
@@ -923,10 +934,10 @@ def create_app(dash: Dashboard) -> Starlette:
     async def report(request: Request) -> Response:
         """The latest final report, else the latest verified draft, else report.md from before the report writer."""
         h = dash.harness
-        drafts = sorted(h.reports_dir.glob("report_*.md"), key=lambda q: q.stat().st_mtime) if h.reports_dir.is_dir() else []
+        drafts = sorted((q for q in h.reports_dir.glob("report_*.md") if huntplans.regular_file(q)), key=lambda q: q.stat().st_mtime)
         finals = [q for q in drafts if q.name.endswith("_final.md")]
         p = finals[-1] if finals else drafts[-1] if drafts else h.case.dir / "report.md"
-        text = p.read_text(encoding="utf-8") if p.exists() else ""
+        text = p.read_text(encoding="utf-8") if huntplans.regular_file(p) else ""
         if request.query_params.get("format") == "json":  # the dashboard's Report tab: which file, for its buttons
             return JSONResponse({"name": p.name if p.exists() and p.parent == h.reports_dir else "", "text": text,
                                  "final": p.name.endswith("_final.md")})
@@ -1017,7 +1028,7 @@ def create_app(dash: Dashboard) -> Starlette:
             raise ValueError("empty message")
         user = user_of(request)
         if not dash.start_run(playbook or "investigation",
-                              lambda: dash.harness.investigate(text, str(d.get("text", "")), playbook, user),
+                              lambda: dash.harness.investigate(text, str(d.get("text", "")), playbook, user, bool(d.get("queued"))),
                               playbook=playbook):
             return JSONResponse({"error": "an operation is already running - wait or press Stop"}, 409)
         return JSONResponse({"ok": True})
@@ -1475,7 +1486,8 @@ def make_server(dash: Dashboard, **options: Any):
             dash.end_streams()
             await super().shutdown(sockets)
 
-    dash.server = Server(uvicorn.Config(create_app(dash), log_level="warning", timeout_graceful_shutdown=3, **options))
+    dash.server = Server(uvicorn.Config(create_app(dash), log_level="warning", timeout_graceful_shutdown=3,
+                                        proxy_headers=False, **options))
     return dash.server
 
 

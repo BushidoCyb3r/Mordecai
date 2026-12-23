@@ -216,6 +216,44 @@ def test_ez_tool_runs_in_its_output_folder(fx):
     assert str((ev / "inside.reb").resolve()) in json.loads(ok["log_tail"])["argv"]
 
 
+def test_ez_tool_writes_only_to_its_output_folder(fx):
+    """Output options in extra_args stay in the run's own folder, however they are written; the case's records and the
+    evidence are never changed. Options that read a file still take one from the evidence or the case artifacts."""
+    f, ev, fake_bin, tmp = fx
+    # stand-in: records its arguments and writes where the output options say, an absolute file name winning
+    for tool in ("MFTECmd", "PECmd", "EvtxECmd"):
+        script(fake_bin / tool, """import json, os, sys
+a = [x for t in sys.argv[1:] for x in (t.split("=", 1) if t.startswith("-") else [t])]
+get = lambda *names: next((v for o, v in zip(a, a[1:]) if o.lower() in names), "")
+if name := get("--jsonf", "-o"):
+    open(os.path.join(get("--json"), name), "w").write("written")
+print(json.dumps(sys.argv[1:]))
+""")
+    case, art, mft = f.case.dir.resolve(), f.case.artifacts.resolve(), ev / "$MFT"
+    kept = [case / "case.json", case / "audit.jsonl", case / "audit.jsonl.head", art / "old.csv", mft]
+    for p in kept[1:]:
+        p.write_text("kept")
+    (art / "link").symlink_to(case / "case.json")
+    before = [p.read_bytes() for p in kept]
+    for bad in (["--json", str(case), "--jsonf", "audit.jsonl"], ["--jsonf", str(case / "audit.jsonl")],
+                ["--JSON", str(case), "--jsonf", "case.json"], ["--json=" + str(case)], ["--json:" + str(case)],
+                ["/json", str(case)], ["--json", "..", "--jsonf", "old.csv"], ["--json:.."], ["--jsonf", str(art / "old.csv")],
+                ["--jsonf", str(art / "link")], ["-o", str(mft)], [str(mft)], ["-m", str(case / "case.json")],
+                ["--sync"], ["--SYNC", "true"], ["--sync:true"]):
+        try:
+            out = asyncio.run(f.ez_tool("PECmd", str(ev), bad))
+        except PermissionError as e:
+            out = f"ERROR: {e}"
+        assert out.startswith("ERROR") and [p.read_bytes() for p in kept] == before, (bad, out)
+    assert not list(art.glob("ez_*"))  # a refused call leaves no folder behind
+    for tool, good in (("MFTECmd", ["-m", str(mft)]), ("MFTECmd", ["-m", str(art / "old.csv")]),
+                       ("EvtxECmd", ["--inc", "4624,4625", "--sd", "2026-01-01 00:00:00"]), ("PECmd", ["-k", "system32,fonts", "-q"]),
+                       ("PECmd", ["--json", ".", "--jsonf", "run.json"])):
+        out = json.loads(asyncio.run(f.ez_tool(tool, str(mft), good)))
+        assert json.loads(out["log_tail"])[-len(good):] == good
+    assert (Path(out["output_dir"]) / "run.json").read_text() == "written"
+
+
 def test_plaso_date_filter_cannot_become_an_option(fx):
     """date_filter is psort's FILTER expression; one starting with - would be read as an option (-w <path> writes the
     timeline anywhere), so it is refused before anything runs. Both plaso tools run in their case output folder."""

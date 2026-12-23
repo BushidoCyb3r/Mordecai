@@ -5,8 +5,8 @@ Safety properties:
   - reads are jailed to configured evidence_roots + the case directory
   - writes go only to the case artifacts directory; evidence is never modified
   - binaries resolved from config; generic `local_run` only allows allowlisted binaries, never one whose options
-    run code (NEVER_LOCAL_RUN), and every path its arguments name - absolute, relative or after `=` - must stay in
-    the jail (an argument check, not a sandbox: review what an approved call does)
+    run code (NEVER_LOCAL_RUN; mactime only with MACTIME_OPTIONS), and every path its arguments name - absolute,
+    relative or after `=` - must stay in the jail (an argument check, not a sandbox: review what an approved call does)
   - every call is still subject to the policy gate
 """
 
@@ -21,13 +21,17 @@ import re
 import shutil
 import signal
 import stat
+import tempfile
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from .. import casefiles, lotl_catalog, saferx, sigma_rules
+from ..audit import fcntl
 from ..case import Case, sha256_file
+from ..policy import is_mactime
+from ..utf8 import real_path
 from .registry import Tool, schema
 
 DEFAULT_BINARIES = {
@@ -48,8 +52,61 @@ def _never_run(name: str) -> str:
     return NEVER_LOCAL_RUN.get(Path(name).name.lower().split(".", 1)[0], "")
 
 
+# The mactime options local_run accepts: the others (-p, -g, -i) can run code or overwrite files.
+MACTIME_OPTIONS = ("-b", "-d", "-h", "-m", "-V", "-y", "-z")
+
+
+def _mactime_refusal(args: list[str]) -> str:
+    """Why local_run must refuse these mactime arguments, or ""."""
+    # mactime drops spaces around a file name and reads a leading & or - as an open file: not the path the jail checks
+    bad = next((a for a in args if a not in MACTIME_OPTIONS and (a.startswith(("-", "&")) or a != a.strip())), None)
+    if bad is None:
+        return ""
+    return (f"ERROR: local_run never runs mactime with the argument {bad!r}. Use only -b FILE, -d, -h, -m, -V, -y and "
+            "-z ZONE, each as its own argument, then a date or range. Instead of -p or -g, read the user and group names "
+            "with local_read_file (the timeline shows their numbers); instead of -i, count the entries per day in the "
+            "timeline. Put ./ before a body file name that starts with -, & or a space; one that ends in a space needs "
+            "a copy under another name.")
+
+
+# How YARA itself recognizes an include, wherever it stands: with a comment or a line break before the quote it is none.
+YARA_INCLUDE = re.compile(rb'include[ \t]+"')
+MAX_YARA_RULES = 32 * 1024 * 1024
+
+
 def _path_like(value: str) -> bool:
     return value.startswith(("/", "~")) or "/" in value or value in (".", "..")
+
+
+def _run_outputs(binary: str, real: Path, args: list[str]) -> list[str]:
+    """Named destinations of local_run. Both the requested name and its installed target count."""
+    names = {Path(binary).name.lower(), real.name.lower()}
+    short = {"-o", "-w"}
+    if "pdf-parser.py" in names:
+        short.add("-d")
+    if "evtxexport" in names:
+        short.add("-l")
+    if names & {"pdf-parser.py", "bulk_extractor"}:
+        short.remove("-w")  # raw output on the screen, a stop list to read
+    outputs = []
+    for i, arg in enumerate(args):
+        opt, eq, value = arg.partition("=")
+        if opt in short or re.fullmatch(r"--(?:out(?:put)?(?:[-_]?(?:dir(?:ectory)?|file|path))?|write|log(?:[-_]?file)?)", opt) or (
+                opt == "--dump" and "pdf-parser.py" in names):  # oledump's --dump names no file
+            if not eq:
+                if i + 1 == len(args):
+                    continue
+                value = args[i + 1]
+        elif arg[:2] in short:
+            opt, value = arg[:2], arg[2:]
+        else:
+            continue
+        if opt == "-o" and names & {"fls", "icat", "ils", "mmls", "fsstat", "istat", "tsk_recover"}:
+            continue  # image offset
+        outputs.append(value)
+    if "tsk_recover" in names and args and not args[-1].startswith("-"):
+        outputs.append(args[-1])
+    return outputs
 
 
 # Volatility 3 options that are not a plugin's: they load code (--plugin-dirs loads Python plugins), write files
@@ -88,29 +145,42 @@ def _missing_symbols(text: str, local_dir: str) -> str:
 
 
 class PathJail:
-    def __init__(self, roots: list[Path]):
+    def __init__(self, roots: list[Path], case_dir: Path | None = None):
         self.roots = [r.resolve() for r in roots]
+        self.case_dir = case_dir and case_dir.resolve()
 
     def inside(self, p: Path) -> bool:
         return any(p == r or r in p.parents for r in self.roots)
 
     def check(self, path: str) -> Path:
-        p = Path(os.path.expanduser(path)).resolve()
+        p = real_path(os.path.expanduser(path)).resolve()
         if not self.inside(p):
             raise PermissionError(f"{p} is outside the allowed evidence roots {[str(r) for r in self.roots]}")
         if not p.exists():
             raise FileNotFoundError(str(p))
+        self._no_pipe(p)
         return p
+
+    @staticmethod
+    def _no_pipe(p: Path) -> None:
+        if not (p.is_file() or p.is_dir() or p.is_block_device()):  # opening a named pipe would never return
+            raise ValueError(f"{p} is a pipe, socket or device, not a file: there is nothing to read in it")
 
     def check_from(self, path: str, cwd: Path) -> Path:
         """`path` as a program running in `cwd` opens it (relative paths count from `cwd`). One that exists must be
-        inside the roots; one that does not exist yet (an output) must be inside `cwd`, so nothing new is written
-        into the evidence."""
+        inside the roots, and of the case folder only the artifacts, because a program could write over the case's own
+        records; one that does not exist yet (an output) must be inside `cwd`, so nothing new is written into the
+        evidence."""
         p = Path(os.path.expanduser(path))
         p = (p if p.is_absolute() else cwd / p).resolve()
         if p.exists():
             if not self.inside(p):
                 raise PermissionError(f"{path} ({p}) is outside the allowed evidence roots {[str(r) for r in self.roots]}")
+            at = (p, *p.parents)
+            if self.case_dir in at and self.case_dir / "artifacts" not in at:
+                raise PermissionError(f"{path} ({p}) belongs to the case's own records, which no program may be given: "
+                                      f"read it with local_read_file, or use a path in {self.case_dir / 'artifacts'}")
+            self._no_pipe(p)
         else:
             base = cwd.resolve()
             if not (p == base or base in p.parents):
@@ -120,18 +190,19 @@ class PathJail:
 
     def check_args(self, args: list[str], cwd: Path) -> None:
         """Every path in a command's arguments must stay in the jail: an argument that starts with / or ~, contains
-        a /, or is . or ..; and the same after `=` (--out=../x, name=/tmp/x). A path attached to a short option
-        (-o/tmp/x) cannot be told apart from the option's letters, so it is refused: give it as its own argument."""
+        a /, is . or .., or names a link in `cwd`; and the same after `=` (--out=../x, name=/tmp/x). A path attached
+        to a short option (-o/tmp/x) cannot be told apart from the option's letters, so it is refused: give it as its
+        own argument."""
         for a in args:
             head, eq, value = a.partition("=")
             if a.startswith("-"):
                 if "/" in head or ".." in head:
                     raise PermissionError(f"argument {a!r}: give the path as its own argument, not attached to an option")
-                candidates = [value] if eq else []
+                candidates = [value] if eq else [a[2:]]  # -oNAME
             else:
                 candidates = [a, value] if eq else [a]
             for c in candidates:
-                if _path_like(c):
+                if _path_like(c) or c and os.path.islink(cwd / c):
                     self.check_from(c, cwd)
 
 
@@ -141,7 +212,7 @@ class Forensics:
         self.case = case
         self.case_folder = case_folder
         self.vault_dir = vault_dir
-        self.jail = PathJail([*evidence_roots, case.dir])
+        self.jail = PathJail([*evidence_roots, case.dir], case.dir)
         self.bin = {**DEFAULT_BINARIES, **(cfg.get("binaries") or {})}
         self.allowed_run = set(cfg.get("allowed_binaries") or [])
         self.timeout = int(cfg.get("default_timeout_s", 900))
@@ -320,8 +391,8 @@ class Forensics:
         if not rules_path:
             return "ERROR: no rules given and forensics.yara_rules_dir not configured"
         rp = Path(os.path.expanduser(rules_path)).resolve()
+        home = Path(os.path.expanduser(self.yara_rules_dir)).resolve() if self.yara_rules_dir else None
         if rules:  # the agent's choice: rule files in the evidence roots, the case folder or the configured rules dir
-            home = Path(os.path.expanduser(self.yara_rules_dir)).resolve() if self.yara_rules_dir else None
             if not (self.jail.inside(rp) or (home and (rp == home or home in rp.parents))):
                 raise PermissionError(f"{rules}: YARA rules must be in forensics.yara_rules_dir"
                                       f"{f' ({home})' if home else ''}, the evidence roots or the case folder")
@@ -329,6 +400,38 @@ class Forensics:
             files = sorted([*rp.rglob("*.yar"), *rp.rglob("*.yara")])
         else:
             files = [rp]
+        with tempfile.TemporaryDirectory(prefix="mordecai-yara-") as tmp:
+            return await self._yara_run(t, files, home, Path(tmp), recursive)
+
+    def _yara_rules(self, rf: Path, home: Path | None, copy: Path) -> Path:
+        """The path to give YARA for a rule file. The analyst's own, in the configured rules folder, run as they are.
+        Any other can come from an agent or the evidence: it must be in the jail, without include (YARA would read any
+        file on this host), and YARA gets a copy of what was checked, as a parallel call can save the file again."""
+        real = rf.resolve()
+        jailed = self.jail.inside(real)
+        if home and home in (rf, *rf.parents) and (home in (real, *real.parents) or not jailed):
+            return rf
+        if not jailed:
+            raise PermissionError(f"{rf.name} was not run: it is a link that leads outside the evidence roots and the "
+                                  "case folder")
+        if not real.is_file():
+            raise FileNotFoundError(f"{rf.name} was not run: it does not exist or is not a file")
+        with open(real, "rb") as fh:
+            data = fh.read(MAX_YARA_RULES + 1)
+        if len(data) > MAX_YARA_RULES:
+            raise PermissionError(f"{rf.name} was not run: it is over {MAX_YARA_RULES >> 20} MiB. Split the rules into "
+                                  "smaller files")
+        if m := YARA_INCLUDE.search(data):
+            line = data.count(b"\n", 0, m.start()) + 1
+            raise PermissionError(
+                f"{rf.name} was not run: line {line} has an include, which only rule files in forensics.yara_rules_dir "
+                "may use. Put the included rules into this file, or give the folder that holds them as rules: each "
+                "rule file in it runs by itself. If it is only text, write the space before the quote as \\x20 (in a "
+                "string or a regular expression) or delete it (in a comment)")
+        copy.write_bytes(data)
+        return copy
+
+    async def _yara_run(self, t: Path, files: list[Path], home: Path | None, tmp: Path, recursive: bool) -> str:
         if shutil.which(self.bin["yara"]):
             exe = self._which("yara")
             walk = ["-r"] if recursive and t.is_dir() else []
@@ -343,7 +446,12 @@ class Forensics:
                             "roots. Scan files one at a time, or install YARA 4.2 or newer.")
             results = []
             for rf in files:
-                argv = [exe, "-w", "-s", *walk, str(rf), str(t)]
+                try:
+                    checked = self._yara_rules(rf, home, tmp / "rules.yar")
+                except (OSError, RuntimeError) as e:  # RuntimeError: a link that leads to itself
+                    results.append(f"ERROR: {e}")
+                    continue
+                argv = [exe, "-w", "-s", *walk, str(checked), str(t)]
                 res = await self._run(argv)
                 if res.strip() and res.strip() != "(no output)":
                     results.append(f"## {rf.name}\n{res}")
@@ -352,7 +460,8 @@ class Forensics:
             import yara
         except ImportError:
             return "ERROR: neither yara binary nor yara-python installed"
-        compiled = yara.compile(filepaths={f"r{i}": str(f) for i, f in enumerate(files)})
+        compiled = yara.compile(filepaths={f"r{i}": str(self._yara_rules(f, home, tmp / f"{i}.yar"))
+                                           for i, f in enumerate(files)})
         targets = [x for x in (t.rglob("*") if t.is_dir() and recursive else [t]) if x.is_file() and not x.is_symlink()]
         hits = []
         for f in targets:
@@ -516,6 +625,8 @@ class Forensics:
         "SBECmd": (None, "-d"), "SrumECmd": ("-f", "-d"), "EvtxECmd": ("-f", "-d"), "RBCmd": ("-f", "-d"),
         "WxTCmd": ("-f", None), "SQLECmd": (None, "-d"), "bstrings": ("-f", "-d"),
     }
+    # these only read the path they name, whichever of the tools has them; a path after any other could be an output
+    EZ_READS = ("-f", "-d", "-m", "-r", "-w", "-b", "--maps", "--appIds", "--fs", "--fr")
 
     def _ez_command(self, tool: str) -> list[str]:
         exe = shutil.which(tool)
@@ -542,6 +653,14 @@ class Forensics:
                 return f"ERROR: rejected argument {a!r}"
         out = self._outdir(f"ez_{tool}", create=False)  # the tool runs here, so relative paths (..) count from here
         self.jail.check_args(extra, out)
+        for option, a in zip(["", *extra], extra):
+            if a.lstrip().startswith(("/", "~", "..")) and option not in self.EZ_READS:
+                return (f"ERROR: rejected path {a!r}: the tool writes only to its own output folder (output_dir in the "
+                        "result), so for an output option use . (that folder) or a plain file name. A path to read may "
+                        f"only come right after {', '.join(self.EZ_READS)}.")
+            if re.match("-+sy", a, re.I):
+                return (f"ERROR: rejected argument {a!r}: --sync downloads files and replaces the tool's own; run without "
+                        "it. The analyst updates the tools with `mordecai local-tools`.")
         argv = [*self._ez_command(tool), flag, str(src), "--csv", str(out)]
         if tool == "RECmd":
             if batch_file:
@@ -687,14 +806,40 @@ class Forensics:
             if real == zone or zone in real.parents:
                 return (f"ERROR: refusing to execute {real}: it is inside {zone}, where files pulled from endpoints "
                         f"and tool outputs live. Only installed tools run.")
-        args = [str(a) for a in args]
-        self.jail.check_args(args, self.case.artifacts)  # paths count from the working directory, as the tool sees them
-        return await self._run([exe, *args], timeout=min(timeout_s, 6 * 3600), cwd=self.case.artifacts)
+        # the file behind a name shown with a written-out byte; before the checks, so they see what runs
+        args = [str(real_path(a)) if a.startswith("/") and "\\udc" in a else a for a in map(str, args)]
+        if is_mactime(binary, real):
+            if refusal := _mactime_refusal(args):
+                return refusal
+        cwd = self.case.artifacts
+        self.jail.check_args(args, cwd)
+        outputs = _run_outputs(binary, real, args)
+        if not outputs:
+            return await self._run([exe, *args], timeout=min(timeout_s, 6 * 3600), cwd=cwd)
+        # Two writers (including CLI and dashboard) must not both see a free name before either creates it.
+        with open(self.case.dir / ".local_run.lock", "a") as lock:
+            if fcntl:
+                while True:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        await asyncio.sleep(0.1)
+            for name in outputs:
+                path = self.jail.check_from(name, cwd)
+                if path.exists() or (cwd / name).is_symlink():
+                    raise PermissionError(f"output {name!r} already exists. Choose a new name in {cwd}.")
+            return await self._run([exe, *args], timeout=min(timeout_s, 6 * 3600), cwd=cwd)
 
     def case_evidence(self, include_vault: bool = True, max_entries: int = 500) -> str:
         if not self.case_folder:
             return "ERROR: no case evidence folder configured (harness.forensics_dir)"
-        registered = {str(Path(e.get("path", "")).resolve()) for e in self.case.data.get("evidence", [])}
+        registered = set()
+        for e in self.case.data.get("evidence", []):
+            try:
+                registered.add(str(real_path(e.get("path", "")).resolve()))
+            except ValueError:
+                continue  # neither of two files with the same displayed name can be identified as registered
         return casefiles.inventory(self.case_folder, self.vault_dir, registered, include_vault, max_entries)
 
     # ---- definitions ------------------------------------------------------------
@@ -720,7 +865,7 @@ class Forensics:
                  schema({"target": S, "rules": S, "recursive": B}, ["target"]), self.yara_scan),
             Tool("local_volatility", "Run a Volatility 3 plugin against a memory image (e.g. windows.pslist, windows.netscan, windows.malfind, linux.bash). "
                  "plugin_args are the plugin's long options (--pid=4, --dump); dumped files go to the run's folder in the case "
-                 "artifacts. Paths on this machine in the arguments must be in the evidence roots or the case folder.",
+                 "artifacts. Paths on this machine in the arguments must be in the evidence roots or the case artifacts folder.",
                  schema({"image": S, "plugin": S, "plugin_args": L}, ["image", "plugin"]), self.volatility),
             Tool("local_pcap_stats", "Protocol hierarchy, IP conversations and endpoints for a PCAP (tshark).", schema({"pcap": S}, ["pcap"]), self.pcap_stats),
             Tool("local_tshark", "Query a PCAP with a Wireshark display filter, optionally extracting fields.",
@@ -737,8 +882,9 @@ class Forensics:
             Tool("local_ez_tool", "Run an Eric Zimmerman parser to CSV: MFTECmd ($MFT/$J/$LogFile), PECmd (Prefetch), LECmd (LNK), "
                  "JLECmd (Jump Lists), AmcacheParser, AppCompatCacheParser (ShimCache, SYSTEM hive), RECmd (registry via batch file), "
                  "SBECmd (ShellBags, dir of hives), SrumECmd (SRUDB.dat), EvtxECmd (EVTX), RBCmd (Recycle Bin), WxTCmd, SQLECmd, bstrings. "
-                 "It runs in its output folder in the case artifacts; paths in extra_args and batch_file must be in the evidence roots "
-                 "or the case folder (batch_file may also be in forensics.ez_tools_dir).",
+                 "It runs in its output folder in the case artifacts and writes only there: give output options in extra_args . or a "
+                 "plain file name. Other paths in extra_args are files to read, in the evidence roots or the case artifacts "
+                 "folder; batch_file may also be in the case folder or forensics.ez_tools_dir.",
                  schema({"tool": {"type": "string", "enum": sorted(self.EZ_TOOLS)}, "input_path": S, "extra_args": L,
                          "batch_file": S, "head_rows": I}, ["tool", "input_path"]), self.ez_tool),
             Tool("local_lotl_lookup", "Look up the public lists of built-in tools attackers abuse, kept on this host (`mordecai "
@@ -777,8 +923,9 @@ class Forensics:
             Tool("local_exiftool", "Extract document/media metadata with exiftool.", schema({"path": S}, ["path"]), self.exiftool),
             Tool("local_run", "Run an allowlisted forensic binary (e.g. Sleuth Kit fls/icat/mmls, bulk_extractor) with argv list; no shell. "
                  "Working dir = case artifacts. Every path (absolute, relative, or after =) must be in the evidence roots or the "
-                 "case folder, and new outputs go in the case artifacts folder; give each path as its own argument. Not for "
-                 "exiftool: use local_exiftool.",
+                 "case artifacts folder. Use a new name in artifacts for every output file or directory. Give each path "
+                 "as its own argument. Not for exiftool: use "
+                 "local_exiftool.",
                  schema({"binary": S, "args": L, "timeout_s": I}, ["binary", "args"]), self.run),
         ]
 

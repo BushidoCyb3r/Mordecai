@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -179,7 +180,7 @@ def test_refs_copy_records_and_reports_into_the_brief(tmp_path, monkeypatch):
         "lead": [("Assigning.", [("subagent_spawn", {"expert": "network_analyst", "task": "Check ws01",
                                                    "refs": ["IOC-0001", "fin-0001"]})]),
                  ("Next.", [("subagent_spawn", {"expert": "endpoint_analyst", "task": "Find the process on ws01",
-                                                "context": "the beacon is real", "refs": ["SA-001.1", "IOC-0001"]})]),
+                                                "context": "the beacon is real", "refs": "SA-001.1, IOC-0001"})]),  # as text
                  ("Follow-up.", [("subagent_message", {"subagent_id": "SA-001", "message": "Compare with the host view",
                                                        "refs": ["SA-002"]})]),
                  ("status update", [])],
@@ -304,6 +305,13 @@ def test_case_read_artifact_pages_searches_and_stays_in_artifacts(harness, tmp_p
             h._read_artifact(bad)
     with pytest.raises(FileNotFoundError):
         h._read_artifact("spill/missing.txt")
+    os.mkfifo(art / "pipe")
+    fd = os.open(art / "pipe", os.O_RDWR)  # a writer, so that opening it for reading cannot block this test
+    try:
+        with pytest.raises(ValueError, match="pipe is a pipe, socket or device"):
+            h._read_artifact("pipe")
+    finally:
+        os.close(fd)
 
 
 def test_handoff_tools_reach_the_lead_and_the_experts(harness):
