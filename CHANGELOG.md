@@ -6,6 +6,8 @@ page show the build that is running.
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-22
+
 ### Changed
 - Plans and reports have four buttons: **Open**, **View**, **.docx** and copy path. A file name in a reply opens the
   viewer.
