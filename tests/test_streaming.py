@@ -427,8 +427,8 @@ def test_a_dropped_stream_is_asked_for_again(monkeypatch):
     replies += [[delta("Host is ")]] * 5
     with pytest.raises(httpx.RemoteProtocolError):
         asyncio.run(b.chat(MSGS, TOOLS, on_delta=lambda t: None))
-    # a server that never marks the end still works, and is asked twice only the first time
-    replies += [[delta("Fine.")]] * 3
+    # a server that never marks the end still works, and is asked twice only the first time (it may word it differently)
+    replies += [[delta("It is fine.")], [delta("Fine.")], [delta("Fine.")]]
     b = oa_backend(handler)
     assert [asyncio.run(b.chat(MSGS, TOOLS, on_delta=lambda t: None)).text for _ in range(2)] == ["Fine.", "Fine."] and not replies
 
@@ -449,7 +449,7 @@ def test_retry_after_may_be_a_date(monkeypatch):
 
 
 def test_an_answer_cut_at_the_output_limit_is_continued(tmp_path, monkeypatch):
-    from mordecai.llm.base import LLMResponse
+    from mordecai.llm.base import LLMResponse, ToolCall
     replies = []
 
     class Cutting:
@@ -458,7 +458,11 @@ def test_an_answer_cut_at_the_output_limit_is_continued(tmp_path, monkeypatch):
         async def chat(self, messages, tools, on_delta=None):
             seen.append(messages[-1]["content"])
             text, stop = replies.pop(0)
-            return LLMResponse(text, [], {"role": "assistant", "content": text}, stop, {"input": 1, "output": 1})
+            message, calls = {"role": "assistant", "content": text}, []
+            if stop == "tool_calls":
+                calls = [ToolCall("c1", "no_such_tool", {})]
+                message["tool_calls"] = [{"id": "c1", "type": "function", "function": {"name": "no_such_tool", "arguments": "{}"}}]
+            return LLMResponse(text, calls, message, stop, {"input": 1, "output": 1})
 
         async def aclose(self):
             pass
@@ -472,7 +476,35 @@ def test_an_answer_cut_at_the_output_limit_is_continued(tmp_path, monkeypatch):
             replies.extend([("The host is not", "length"), (" compromised.", "stop")])
             one = await h.investigate("check it")
             replies.extend([("a\n[output truncated at max_tokens; tool calls dropped]", "max_tokens"), ("b", "length"), ("c", "length")])
-            return one, await h.investigate("again")
+            two = await h.investigate("again")
+            conv = h.conversation["id"]
+            finals = [e["data"]["text"] for e in h.history.events_of(conv, "text") if e["data"]["final"]]
+            assert finals == [one, two]
+            h.open_conversation(conv)
+            assert await h.lead.resume() == two
+            replies.append(("Interrupted", "length"))
+            with pytest.raises(IndexError):  # the next model call never finishes
+                await h.investigate("third")
+            h.open_conversation(conv)
+            assert h.lead.unfinished()
+            replies.append((" answer", "stop"))
+            assert await h.lead.resume() == "Interrupted answer"
+            replies.extend([("", "length"), ("Part one, ", "length"), ("", "length"), ("part two.", "stop")])
+            assert await h.investigate("long thinking") == "Part one, part two."
+            assert all(m["content"] for m in h.lead.messages)  # some servers refuse an empty message
+            h.lead.max_steps = 1
+            replies.extend([("Part one", "length"), ("Final report.", "stop")])
+            texts = lambda: [e["data"]["text"] for e in h.history.events_of(conv, "text")]  # noqa: E731
+            assert await h.investigate("out of steps") == "Final report." and texts()[-2:] == ["Part one", "Final report."]
+            h.lead.max_steps = 9
+            replies.extend([("So far: ", "length"), ("", "tool_calls"), ("Done.", "stop")])
+            assert await h.investigate("then a tool") == "Done." and texts()[-2:] == ["So far:", "Done."]
+            replies.append(("ws01 was compromised", "length"))
+            with pytest.raises(IndexError):  # the next model call fails: what it had said stays in the feed
+                await h.investigate("fails")
+            h.lead.repair("failed")
+            assert texts()[-1] == "ws01 was compromised" and not h.lead.fragments
+            return one, two
         finally:
             await h.close()
     one, two = asyncio.run(go())

@@ -62,6 +62,15 @@ CREATE INDEX IF NOT EXISTS ap_conv ON approvals(conversation_id, status);
 LATER = {"approved_later": True, "denied_later": False}
 
 
+def process_start(pid: int) -> int | None:
+    """When this process started, in clock ticks since boot (None: it is gone). A number alone can be another program's
+    after a restart; with this it names one process, whatever the clock does."""
+    try:
+        return int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -75,6 +84,10 @@ class ChatStore:
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.execute("PRAGMA secure_delete=ON")  # deleted chat is overwritten, not left in free pages
         self.db.executescript(_SCHEMA)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if "pid_start" not in {r[1] for r in self.db.execute("PRAGMA table_info(operations)")}:
+                self.db.execute("ALTER TABLE operations ADD COLUMN pid_start INTEGER")
         self._lock = threading.Lock()
 
     # ---- conversations -----------------------------------------------------------
@@ -160,25 +173,43 @@ class ChatStore:
             return int(self.db.execute("SELECT count(*) FROM events WHERE conversation_id=?", (conv_id,)).fetchone()[0])
 
     # ---- agent states (model context) --------------------------------------------------
-    def save_agent(self, conv_id: str, key: str, state: dict[str, Any]) -> None:
+    def save_agent(self, conv_id: str, key: str, state: dict[str, Any], revision: str = "") -> str:
+        updated = _now()
+        with self._lock, self.db:
+            row = (json.dumps(state, default=str), updated, conv_id, key)
+            if revision:
+                saved = self.db.execute("UPDATE agent_states SET state=?, updated=? "
+                                        "WHERE conversation_id=? AND agent_key=? AND updated=?", (*row, revision))
+            else:
+                saved = self.db.execute("INSERT OR IGNORE INTO agent_states(state, updated, conversation_id, agent_key) "
+                                        "VALUES (?,?,?,?)", row)
+            if not saved.rowcount:
+                raise ValueError("the conversation changed in another session - reopen it before continuing")
+        return updated
+
+    def lead_revision(self, conv_id: str) -> str:
         with self._lock:
-            self.db.execute("INSERT INTO agent_states(conversation_id, agent_key, state, updated) VALUES (?,?,?,?) "
-                            "ON CONFLICT(conversation_id, agent_key) DO UPDATE SET state=excluded.state, updated=excluded.updated",
-                            (conv_id, key, json.dumps(state, default=str), _now()))
-            self.db.commit()
+            row = self.db.execute("SELECT updated FROM agent_states WHERE conversation_id=? AND agent_key='lead'",
+                                  (conv_id,)).fetchone()
+        return row[0] if row else ""
 
     def load_agents(self, conv_id: str) -> dict[str, dict[str, Any]]:
         with self._lock:
-            rows = self.db.execute("SELECT agent_key, state FROM agent_states WHERE conversation_id=?", (conv_id,)).fetchall()
-        return {r["agent_key"]: json.loads(r["state"]) for r in rows}
+            rows = self.db.execute("SELECT agent_key, state, updated FROM agent_states WHERE conversation_id=?", (conv_id,)).fetchall()
+        return {r["agent_key"]: {**json.loads(r["state"]), "_revision": r["updated"]} for r in rows}
 
     # ---- operations ---------------------------------------------------------------------
     def op_create(self, conv_id: str, kind: str, label: str, playbook: str, pid: int, started: float) -> dict[str, Any]:
         oid = "op-" + uuid.uuid4().hex[:12]
-        with self._lock:
-            self.db.execute("INSERT INTO operations(id, conversation_id, kind, label, playbook, status, pid, started) "
-                            "VALUES (?,?,?,?,?,?,?,?)", (oid, conv_id, kind, label[:200], playbook[:80], "running", pid, started))
-            self.db.commit()
+        with self._lock, self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            last = self.db.execute("SELECT status FROM operations WHERE conversation_id=? "
+                                   "ORDER BY rowid DESC LIMIT 1", (conv_id,)).fetchone()
+            if last and last["status"] in ("running", "interrupted"):
+                raise ValueError("an operation is already in progress in this conversation")
+            self.db.execute("INSERT INTO operations(id, conversation_id, kind, label, playbook, status, pid, pid_start, started) "
+                            "VALUES (?,?,?,?,?,?,?,?,?)", (oid, conv_id, kind, label[:200], playbook[:80], "running", pid,
+                                                           process_start(pid), started))
         return self.op_get(oid)  # type: ignore[return-value]
 
     def op_get(self, op_id: str) -> dict[str, Any] | None:
@@ -188,7 +219,7 @@ class ChatStore:
 
     def op_latest(self, conv_id: str) -> dict[str, Any] | None:
         with self._lock:
-            r = self.db.execute("SELECT * FROM operations WHERE conversation_id=? ORDER BY started DESC, rowid DESC LIMIT 1",
+            r = self.db.execute("SELECT * FROM operations WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1",
                                 (conv_id,)).fetchone()
         return dict(r) if r else None
 
@@ -196,18 +227,22 @@ class ChatStore:
         """The conversation's operations after its latest one of `kind` (all of them if there is none), oldest first."""
         with self._lock:
             rows = [dict(r) for r in self.db.execute("SELECT * FROM operations WHERE conversation_id=? "
-                                                     "ORDER BY started, rowid", (conv_id,)).fetchall()]
+                                                     "ORDER BY rowid", (conv_id,)).fetchall()]
         last = max((i for i, r in enumerate(rows) if r["kind"] == kind), default=-1)
         return rows[last + 1:]
 
-    def op_update(self, op_id: str, **fields: Any) -> None:
-        cols = [k for k in fields if k in ("status", "pid", "ended", "note", "kind", "label")]
+    def op_update(self, op_id: str, *, expected: str = "", **fields: Any) -> None:
+        if "pid" in fields:
+            fields["pid_start"] = process_start(fields["pid"])
+        cols = [k for k in fields if k in ("status", "pid", "pid_start", "ended", "note", "kind", "label")]
         if not cols:
             return
-        with self._lock:
-            self.db.execute(f"UPDATE operations SET {', '.join(f'{k}=?' for k in cols)} WHERE id=?",
-                            (*[fields[k] for k in cols], op_id))
-            self.db.commit()
+        with self._lock, self.db:
+            changed = self.db.execute(f"UPDATE operations SET {', '.join(f'{k}=?' for k in cols)} "
+                                      "WHERE id=? AND (?='' OR status=?)",
+                                      (*[fields[k] for k in cols], op_id, expected, expected))
+            if not changed.rowcount:
+                raise ValueError("the operation changed in another session")
 
     # ---- approvals -------------------------------------------------------------------------
     def approval_add(self, row: dict[str, Any]) -> None:

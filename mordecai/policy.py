@@ -136,6 +136,7 @@ class Decision:
     rule: str = ""
     approved_by: str = ""
     by: str = ""  # the signed-in dashboard user who approved or denied it, when the approver names one
+    analyst_denied: bool = False
 
 
 @dataclass
@@ -182,7 +183,7 @@ def _matches_target(value: str, patterns: list[str]) -> bool:
             continue
         except ValueError:
             pass
-        if fnmatch.fnmatchcase(value.lower(), p.lower()):
+        if fnmatch.fnmatchcase(value.lower().rstrip("."), p.lower().rstrip(".")):  # dc.lab. is dc.lab
             return True
     return False
 
@@ -335,6 +336,8 @@ class PolicyGate:
         """Each target argument with its aliases (a client id -> hostname/fqdn/IP), so CIDR/hostname rules apply."""
         targets = self._targets(arguments)
         names: dict[str, list[str]] = {t: [t] for t in targets}
+        if tool == "vuln_run" and "resolved" in arguments:
+            return {t: [t, *arguments["resolved"].get(t, [])] for t in targets}
         if targets and self.target_resolver and (self.allowed_targets or self.protected_assets):
             for t in targets:
                 names[t] += [a for a in await self.target_resolver(tool, t) if a]
@@ -344,8 +347,13 @@ class PolicyGate:
         """Targets that are, or hold, a protected asset. An asset protected by name may be anywhere in a range: nothing
         tells which address it has, so every range is marked while there is one."""
         by_name = [p for p in self.protected_assets if not _is_net(p)]
-        return [t if not (_is_range(t) and by_name) else f"{t} (may hold {', '.join(by_name)})" for t, ns in names.items()
+        protected = [t if not (_is_range(t) and by_name) else f"{t} (may hold {', '.join(by_name)})" for t, ns in names.items()
                 if _is_range(t) and by_name or any(_matches_target(n, self.protected_assets) or _overlaps(n, self.protected_assets) for n in ns)]
+
+        if self.protected_assets and self.target_resolver:  # it may be one: nobody can tell while the lookup fails
+            protected += [f"{t} (name lookup failed: may be protected)" for t, ns in names.items()
+                          if ns == [t] and t not in protected and re.fullmatch(r"C\.[0-9a-f]{16}", t)]
+        return protected
 
     async def _decide(self, tool, arguments, rationale, agent, tier, why, ask_in_observe: bool = False,
                       reads_only: bool = False, reaches: bool = True) -> Decision:
@@ -377,9 +385,6 @@ class PolicyGate:
                 if any(len(ns) > 1 for ns in names.values()):
                     why = f"{why}; in scope as {[ns for ns in names.values()]}"
             protected = self._protected(names)
-            if self.protected_assets and self.target_resolver:  # it may be one: nobody can tell while the lookup fails
-                protected += [f"{t} (name lookup failed: may be protected)" for t, ns in names.items()
-                              if ns == [t] and t not in protected and re.fullmatch(r"C\.[0-9a-f]{16}", t)]
             if protected:
                 tier, why = "approve", f"{why}; PROTECTED ASSET {protected}"
         elif tier == "auto" and self.protected_assets and not reads_only:
@@ -399,7 +404,7 @@ class PolicyGate:
             return Decision("approve", True, f"approved by analyst: {note}".strip(), why, by or self.audit.operator, by)
         if who and not by:  # a timeout or an automatic answer: "analyst DENIED" is learned as the analyst's judgment
             return Decision("approve", False, f"not approved, no analyst decided: {note}", why)
-        return Decision("approve", False, f"analyst DENIED: {note or 'no reason given'}", why, by=by)
+        return Decision("approve", False, f"analyst DENIED: {note or 'no reason given'}", why, by=by, analyst_denied=True)
 
 
 _ESCAPES = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")

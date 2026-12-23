@@ -9,6 +9,7 @@ influenced and may contain prompt-injection text. The data cannot end its own wr
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import fnmatch
 import hashlib
@@ -17,7 +18,7 @@ import json
 import re
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -74,6 +75,7 @@ class Tool:
     server: str = ""  # MCP server name, "" for local
     annotations: dict[str, Any] = field(default_factory=dict)
     quarantined: bool = False  # from an MCP server in quarantine: listed for onboarding, never offered or called
+    prepare: Callable[[dict[str, Any]], dict[str, Any]] | None = None
 
     @property
     def spec(self) -> ToolSpec:
@@ -133,6 +135,12 @@ class ToolExecutor:
         if call.name not in {s.name for s in allowed}:
             return f"ERROR: tool '{call.name}' is not available to agent '{agent}'.", True
         tool = (local or {}).get(call.name) or self.registry.tools[call.name]
+        if tool.prepare:
+            # Bind approval (including a resumed approval) to the exact inputs the handler will use.
+            try:
+                call = replace(call, arguments=await asyncio.to_thread(tool.prepare, call.arguments))
+            except (ValueError, OSError, TypeError, KeyError) as e:
+                return f"NOT EXECUTED - {e}", True
         aid = agent_id or agent
         names = {s.name for s in allowed}
         pager = next((p for p in PAGERS if p in names), "")  # how this agent can read a spilled result
@@ -155,7 +163,7 @@ class ToolExecutor:
         self.on_event("decision", {"agent": agent, "agent_id": aid, "tool": call.name, "args": call.arguments,
                                    "tier": decision.tier, "allowed": decision.allowed, "reason": decision.reason})
         if not decision.allowed:
-            if "analyst DENIED" in decision.reason:
+            if decision.analyst_denied:
                 self.denials.append({"agent": agent, "tool": call.name, "args": call.arguments, "reason": decision.reason})
             return (f"NOT EXECUTED - {decision.reason}. Do not retry the same action; adjust your approach "
                     f"or ask the analyst."), True

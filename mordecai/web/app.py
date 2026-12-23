@@ -238,13 +238,16 @@ class Dashboard:
                     await self.harness.close()
                     self.clear_run_state()
                 finally:
-                    fut.set_result(None)
+                    if not fut.done():
+                        fut.set_result(None)
                 return
             try:
                 await self._switch_case(*arg)
-                fut.set_result(None)
+                if not fut.done():
+                    fut.set_result(None)
             except Exception as e:  # reported to the analyst who asked
-                fut.set_exception(e)
+                if not fut.done():
+                    fut.set_exception(e)
             finally:
                 self.switching = False
 
@@ -261,6 +264,8 @@ class Dashboard:
             raise ValueError("case: letters, digits, . _ - (up to 64)")
         if self.running():
             raise ValueError("an operation is running - stop it first")
+        if self.switching:
+            raise ValueError("a case switch is already in progress")
         if case_id != self.harness.case.id:
             self.switching = True  # cleared by own_harness when the switch ends, whatever its outcome
             await self._ask_owner("switch", (case_id, user))
@@ -473,6 +478,9 @@ class Dashboard:
                 self._repair_all(f"run failed: {type(e).__name__}")
                 h.op_end("failed", f"{type(e).__name__}: {e}")
                 h.emit("run_end", {"label": label, "ok": False, "text": f"{type(e).__name__}: {e}"})
+            finally:
+                if h.op:  # the ending above could not be saved (a full disk)
+                    h.op_end("failed", "the end of the run could not be saved")
 
         self.run_task = asyncio.create_task(runner())
         return True
@@ -578,6 +586,7 @@ class Dashboard:
         self.live.clear()
         h = self.harness
         if not h.conversation:
+            self._load_interrupted()
             return
         cid = h.conversation["id"]
         keep = (self.events.maxlen or 5000) - 200
@@ -742,16 +751,23 @@ def create_app(dash: Dashboard) -> Starlette:
     # pages link assets as /static/<file>?v=<hash of their contents>: a changed file gets a URL no browser has cached
     stamp = hashlib.sha256(b"".join(static.joinpath(n).read_bytes() for n in assets)).hexdigest()[:12]
 
+    class CaseChanged(Exception):
+        pass
+
     def guard(handler, write: bool = False):
         async def wrapped(request: Request) -> Response:
             if not dash.authed(request, touch=write):
                 return JSONResponse({"error": "unauthorized - sign in again"}, 401)
             if write and request.headers.get("x-ca-request") != "1":
                 return JSONResponse({"error": "missing X-CA-Request header"}, 403)
-            if write and dash.switching and handler not in (api_logout, activity):
-                return JSONResponse({"error": "the dashboard is opening another case - try again in a moment"}, 409)
             try:
+                if write and handler not in (api_logout, activity):
+                    request.state.case_owner = dash.harness
+                    if dash.switching or request.headers.get("x-ca-case", dash.harness.case.id) != dash.harness.case.id:
+                        raise CaseChanged
                 return await handler(request)
+            except CaseChanged:
+                return JSONResponse({"error": "the dashboard is opening or has opened another case - refresh and try again"}, 409)
             except (ValueError, KeyError) as e:
                 return JSONResponse({"error": str(e)}, 400)
         return wrapped
@@ -759,6 +775,9 @@ def create_app(dash: Dashboard) -> Starlette:
     async def body(request: Request) -> dict[str, Any]:
         try:
             data = await request.json()
+            owner = getattr(request.state, "case_owner", None)
+            if owner and (dash.switching or owner is not dash.harness):
+                raise CaseChanged
         except json.JSONDecodeError:
             raise ValueError("invalid JSON body")
         if not isinstance(data, dict):
@@ -1034,19 +1053,20 @@ def create_app(dash: Dashboard) -> Starlette:
         d = await body(request)
         mid, action = int(request.path_params["mid"]), str(d["action"])
         mem, replaced = dash.harness.memory, []
-        if action == "edit":  # the analyst's correction; "approve": true also approves it in the same step
-            ok = mem.edit(mid, str(d.get("title", "")), str(d.get("content", "")), user_of(request))
-            status = "approved" if ok and d.get("approve") else ""
-            if status:
-                replaced = mem.approve(mid, user_of(request))
-        elif action == "promote":
-            ok, status = True, "approved"
-            replaced = mem.approve(mid, user_of(request), str(d.get("updated", "")))
+        user, seen = user_of(request), str(d.get("updated", ""))
+        edit = (str(d.get("title", "")), str(d.get("content", ""))) if action == "edit" else None
+        if action == "promote" or (edit and d.get("approve")):
+            status = "approved"
+            replaced = mem.approve(mid, user, seen, edit)
+        elif edit:
+            status = ""
+            mem.edit(mid, *edit, user, seen)
         else:
             status = {"reject": "rejected", "retire": "retired"}[action]
-            ok = mem.set_status(mid, status, user_of(request))
+            if not mem.set_status(mid, status, user, seen):
+                raise ValueError(f"M{mid} changed after you opened it - read it again first")
         dash.emit("memory_updated", {"id": mid, "status": status or "edited"})
-        return JSONResponse({"ok": ok, "replaced": replaced})
+        return JSONResponse({"ok": True, "replaced": replaced})
 
     async def learning(request: Request) -> Response:
         """The review queue: memory candidates and skill changes, from this conversation, this case or anywhere."""
@@ -1070,11 +1090,14 @@ def create_app(dash: Dashboard) -> Starlette:
     async def approve_recommended(request: Request) -> Response:
         """Approve, in one step, what this conversation's retrospective recommended (still waiting only). `seen`: each
         memory's `updated` value as the page showed it; one that changed since is left waiting."""
-        seen = (await body(request)).get("seen") or {}
+        d = await body(request)
+        seen = d.get("seen") or {}
         h, user = dash.harness, user_of(request)
         rec = h.learning_recommendation()
         if not rec or not (rec["approve_memories"] or rec["approve_skill_versions"]):
             raise ValueError("there is no recommendation waiting in this conversation")
+        if d.get("recommended") != rec or not isinstance(seen, dict):
+            raise ValueError("the recommendation changed - read it again first")
         approved, changed = [], []
         for mid in rec["approve_memories"]:
             try:

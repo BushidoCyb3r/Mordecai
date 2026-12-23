@@ -123,7 +123,7 @@ def test_memprocfs_standin(fx, monkeypatch):
     fake = tmp / "fakempfs" / "memprocfs"
     fake.mkdir(parents=True)
     (fake / "__init__.py").write_text('''
-FILES = {"/sys/proc/proc.txt": b"   PID  PPID NAME\\n  4  0 System\\n 6120 712 rundll32.exe\\n",
+FILES = {"/sys/proc/proc.txt": b" " * 65000 + b"   PID  PPID NAME\\n  4  0 System\\n 6120 712 rundll32.exe\\n",
          "/sys/net/netstat.txt": b"TCP 10.1.2.3:50122 185.220.101.47:443 ESTABLISHED rundll32.exe\\n",
          "/forensic/progress_percent.txt": b"100",
          "/forensic/findevil/findevil.txt": b"PE_INJECT rundll32.exe 6120\\n",

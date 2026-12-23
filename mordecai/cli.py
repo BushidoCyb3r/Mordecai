@@ -263,7 +263,7 @@ def _print_conversation(h, tail: int = 12) -> None:
             print(f"{C['dim']}    << {d['id']} {d['expert']} [{d['status']}] {str(d.get('summary', ''))[:160]}{C['x']}")
         else:
             print(f"{C['dim']}  Mordecai: {d['text'][:300]}{C['x']}")
-    op = h.interrupted_operation()
+    op = terminal_safe(h.interrupted_operation())
     if op:
         what = (f"{C['y']}  interrupted operation: {op['label'] or op['kind']} (a crash or Ctrl+C cut it off)"
                 + (f", {len(op['approvals'])} approval(s) were waiting" if op["approvals"] else ""))
@@ -274,12 +274,12 @@ def _print_skills(store, pending: bool = False) -> None:
     from .skills import track_record
 
     if pending:
-        rows = store.pending()
+        rows = terminal_safe(store.pending())
         print(f"{len(rows)} skill version(s) awaiting review" + (" - mordecai skills review" if rows else ""))
         for v in rows:
             print(f"  #{v['id']:<4} {v['name']} v{v['version']} ({v['expert']}) by {v['author']}: {v['change_note']}")
         return
-    rows = store.list()
+    rows = terminal_safe(store.list())
     if not rows:
         print("no skills yet")
     for r in rows:
@@ -305,11 +305,11 @@ async def chat(h) -> None:
             if line == "/help":
                 print(HELP)
             elif line == "/case":
-                print(h.case.summary())
+                print(terminal_safe(h.case.summary()))
             elif line == "/subagents":
-                print(h._list_subagents())
+                print(terminal_safe(h._list_subagents()))
             elif line == "/conversations":
-                for c in h.history.list(h.case.id):
+                for c in terminal_safe(h.history.list(h.case.id)):
                     cur = "*" if h.conversation and c["id"] == h.conversation["id"] else " "
                     print(f"  {cur} {c['id']}  {c['updated'][:16]}  {c['events']:5d} events  {c['title']}")
             elif line == "/new":
@@ -378,7 +378,7 @@ async def chat(h) -> None:
         except KeyboardInterrupt:
             print("\n(interrupted)")
         except Exception as e:
-            print(f"{C['r']}error: {type(e).__name__}: {e}{C['x']}")
+            print(f"{C['r']}error: {type(e).__name__}: {terminal_safe(str(e))}{C['x']}")
 
 
 def _approve_memory(mem, m: dict[str, Any], by: str) -> str:
@@ -411,7 +411,9 @@ def cmd_memory(args) -> None:
             if args.action != "promote":
                 print(f"M{mid}: {'ok' if mem.set_status(mid, status, cfg.operator) else 'not found'}")
             elif m := terminal_safe(mem.get(mid)):  # show what is approved: `memory list` shows only titles
-                print(f"M{mid} ({m['kind']}) {m['title']}\n  {m['content']}\n  " + _approve_memory(mem, m, cfg.operator))
+                print(f"M{mid} ({m['kind']}) {m['title']}\n  {m['content']}")
+                if input("  Approve this memory? [y/N] ").strip().lower() in ("y", "yes"):
+                    print("  " + _approve_memory(mem, m, cfg.operator))
             else:
                 print(f"M{mid}: not found")
     elif args.action == "review":
@@ -425,7 +427,8 @@ def cmd_memory(args) -> None:
             if a == "p":
                 print("  " + _approve_memory(mem, m, cfg.operator))
             elif a == "r":
-                mem.set_status(m["id"], "rejected", cfg.operator)
+                if not mem.set_status(m["id"], "rejected", cfg.operator, m["updated"]):
+                    print("  changed since you opened it - read it again first")
 
 
 def cmd_history(args) -> None:
@@ -435,7 +438,7 @@ def cmd_history(args) -> None:
     cfg = _cfg(args)
     store = ChatStore(cfg.history_db)
     if args.action == "list":
-        rows = store.list(args.case)
+        rows = terminal_safe(store.list(args.case))
         if not rows:
             print("no saved conversations")
         for c in rows:
@@ -566,11 +569,11 @@ def cmd_skills(args) -> None:
     elif a == "pending":
         _print_skills(store, pending=True)
     elif a == "show":
-        s = store.get(rest[0]) if rest else None
+        s = terminal_safe(store.get(rest[0])) if rest else None
         if not s:
             raise SystemExit("no such skill")
         print(f"{s['name']} ({s['expert']}) active v{s['active_version']} status {s['status']}\nwhen: {s['description']}\n\n{s['body']}\n")
-        for v in store.versions(s["name"]):
+        for v in terminal_safe(store.versions(s["name"])):
             print(f"  v{v['version']} #{v['id']} {v['status']:10s} {v['source']}:{v['author']} {v['created'][:16]} {v['change_note']}")
     elif a == "review":
         rows = terminal_safe(store.pending())

@@ -19,6 +19,7 @@ appended); the final copy (report_<name>_final.md) needs the analyst's approval.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import re
 import zipfile
@@ -57,14 +58,15 @@ COUNT_NOUNS = (r"hosts?|systems?|machines?|users?|accounts?|alerts?|events?|conn
                r"findings?|endpoints?|servers?|workstations?|sessions?|beacons?|days?|hours?|minutes?|domains?|"
                r"addresses|ips?|hashes|processes|services|vulnerabilities|cves?|techniques?|detections?|rules?|"
                r"queries|hunts?|steps?|devices?|subnets?|networks?|emails?|samples?|times|attempts?|requests?")
+_DATE = rf"(?:\d{{4}}-\d{{2}}-\d{{2}}|\d{{1,2}}\s+{_MON}\s+\d{{4}}|{_MON}\s+\d{{1,2}},?\s+\d{{4}})"
+_DATETIME = re.compile(rf"\b({_DATE})(?:T|,?\s+(?:at\s+)?)(\d{{1,2}}:\d{{2}}(?::\d{{2}}(?:\.\d+)?)?"
+                       r"(?:\s?Z|[+-]\d{2}:?\d{2})?)(?![\d:])", re.I)
 PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("code", re.compile(r"`([^`\n]+)`")),
     ("url", re.compile(r"\b(?:https?|ftp)://[^\s)\]>\"'`|]+", re.I)),
     ("email", re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")),
-    ("datetime", re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?")),
-    ("date", re.compile(r"\b\d{4}-\d{2}-\d{2}\b")),
-    ("date", re.compile(rf"\b\d{{1,2}}\s+{_MON}\s+\d{{4}}\b")),
-    ("date", re.compile(rf"\b{_MON}\s+\d{{1,2}},?\s+\d{{4}}\b")),
+    ("datetime", _DATETIME),
+    ("date", re.compile(rf"\b{_DATE}\b", re.I)),
     ("ip", re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?(?![\w.]*\d)")),
     ("ipv6", re.compile(r"(?<![\w:])(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4}(?![\w:])|(?<![\w:])[0-9a-fA-F:]*::[0-9a-fA-F:]+(?![\w:])")),
     ("hash", re.compile(r"\b(?:[a-fA-F0-9]{64}|[a-fA-F0-9]{40}|[a-fA-F0-9]{32})\b")),
@@ -79,7 +81,7 @@ PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 ]
 SOURCE_ID = re.compile(r"^(?:(?:FIN|IOC|TIM|EVI|NOT|STA)-\d{4,}|EV-\d+|CASE|NOW|FILE:[\w.\-]+)$", re.I)
 BRACKET = re.compile(r"\[([^\[\]\n]{1,400})\](?!\()")
-EXEMPT_SECTIONS = re.compile(r"question|gaps?\b|sources|verification|distribution", re.I)
+EXEMPT_SECTIONS = re.compile(r"\b(?:questions?|gaps?|sources|verification|distribution)\b", re.I)
 PHRASE = re.compile(r"\b[A-Z][a-z]+(?:[ -](?:of |the |and |de )?[A-Z][a-z]+){1,4}\b")
 LEADING = {"the", "a", "an", "during", "on", "in", "at", "this", "that", "these", "we", "our", "from", "after", "before",
            "for", "with", "by", "to", "of", "and", "as", "per", "while", "when", "since", "all", "each", "both"}
@@ -100,6 +102,18 @@ def _iso_date(text: str) -> str:
         mon, d, y = m.group(1), m.group(2), m.group(3)
     n = MONTHS.get(mon[:3].lower())
     return f"{y}-{n:02d}-{int(d):02d}" if n else ""
+
+
+def _timestamp(value: str) -> datetime | None:
+    m = _DATETIME.fullmatch(value)
+    if m:
+        day, clock = m.groups()
+        hour, rest = clock.split(":", 1)
+        try:
+            return datetime.fromisoformat(f"{_iso_date(day) or day}T{hour.zfill(2)}:{rest.upper().replace(' ', '')}")
+        except ValueError:
+            pass
+    return None
 
 
 def values(text: str) -> list[tuple[str, str]]:
@@ -132,8 +146,8 @@ def supported(kind: str, value: str, text: str, low: str, now: datetime | None =
     if kind in ("ip", "ipv6", "domain", "email", "hash", "ref", "technique", "cve"):
         return bool(re.search(rf"(?<![\w.-]){re.escape(v)}(?![\w-])", low))
     if kind == "datetime":
-        m = re.match(r"(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})", value)
-        return bool(m and re.search(re.escape(m.group(1)) + r"[T ]" + re.escape(m.group(2)), text))
+        t = _timestamp(value)
+        return bool(t and (v in low or re.search(t.strftime("%Y-%m-%d[T ]%H:%M"), text)))
     if kind == "date":
         iso = value if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) else _iso_date(value)
         return bool(iso and iso in text) or v in low
@@ -151,13 +165,15 @@ def _now_supports(kind: str, value: str, now: datetime) -> bool:
     an hour of it: any other time is an event's and needs that event's source."""
     days = {(now + timedelta(days=d)).date() for d in (-1, 0, 1)}
     if kind == "time":
-        h, m = map(int, re.match(r"(\d{1,2}):(\d{2})", value).groups())
-        off = abs(h * 60 + m - now.hour * 60 - now.minute)
-        return h < 24 and m < 60 and min(off, 1440 - off) <= 60
-    if kind == "datetime":
         try:
-            t = datetime.fromisoformat(value)
+            clock = datetime.strptime(value.rstrip("Z ").strip(), "%H:%M:%S" if value.count(":") == 2 else "%H:%M")
         except ValueError:
+            return False
+        delta = abs(now - now.replace(hour=clock.hour, minute=clock.minute, second=clock.second, microsecond=0))
+        return min(delta, timedelta(days=1) - delta) <= timedelta(hours=1)
+    if kind == "datetime":
+        t = _timestamp(value)
+        if not t:
             return False
         return abs((t if t.tzinfo else t.replace(tzinfo=timezone.utc)) - now) <= timedelta(hours=1)
     if kind == "date":
@@ -643,7 +659,8 @@ def tools(data: Callable[[], CaseData], folder: Callable[[], Path], examples_dir
         warn = [i for i in issues if not i.blocking]
         now = md.now().isoformat()[:19] + "Z"
         tail = [GENERATED, "", "## Sources", ""]
-        tail += [f"- {srcs[c.upper()].line}" for c in sorted(cited, key=str.upper) if c.upper() in srcs] or ["- (none cited)"]
+        tail += ["- " + " ".join(srcs[c.upper()].line.splitlines()) for c in sorted(cited, key=str.upper)
+                 if c.upper() in srcs] or ["- (none cited)"]
         tail += ["", "## Verification", "",
                  f"Checked {now} against the data of case {md.case.id}: {len(cited)} source(s) cited, "
                  f"0 blocking problems, {len(warn)} warning(s)." + (f" Report type: {report_type}." if report_type else "")]
@@ -661,15 +678,32 @@ def tools(data: Callable[[], CaseData], folder: Callable[[], Path], examples_dir
             return next((p for v, p in vs if v == version), None)
         return vs[-1][1] if vs else None
 
-    def report_finalize(name: str, version: int = 0) -> str:
+    def prepare_final(args: dict[str, Any]) -> dict[str, Any]:
+        src = _latest(args["name"], args.get("version", 0))
+        if not src:
+            raise ValueError("no such draft")
+        return {**args, "version": int(src.stem.rsplit("_v", 1)[1]), "sha256": hashlib.sha256(src.read_bytes()).hexdigest()}
+
+    def report_finalize(name: str, version: int = 0, sha256: str = "") -> str:
         src = _latest(name, version)
         if not src:
             return f"No draft named '{name}'." + "\n" + report_list()
-        text = src.read_text(encoding="utf-8", errors="replace")
+        raw = src.read_bytes()
+        if sha256 and hashlib.sha256(raw).hexdigest() != sha256:
+            return "NOT FINAL: the approved draft changed. Review it again."
+        try:
+            text = raw.decode("utf-8").replace("\r\n", "\n")
+        except UnicodeDecodeError:
+            return "NOT FINAL: the draft is not UTF-8."
         body, _, tail = text.partition(GENERATED)
-        # [NOW] in a draft is the time it was written (its own Verification section says when), or now if edited since
-        written = re.search(r"^Checked (\S+)Z against", tail, re.M)
-        for when in ([datetime.fromisoformat(written.group(1) + "+00:00")] if written else []) + [None]:
+        original = src.parent / huntplans.AGENT_COPY / src.name
+        if not tail or not original.is_file() or tail.rstrip() != original.read_text(encoding="utf-8").partition(GENERATED)[2].rstrip():
+            return "NOT FINAL: the generated sources or verification changed. Save a new draft."
+        written = re.search(r"^## Verification\n\nChecked (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) against the data of case ", tail, re.M)
+        stamp = _timestamp(written[1]) if written else None
+        if not stamp:
+            return "NOT FINAL: the draft has no valid verification date. Save a new draft."
+        for when in (stamp, None):
             issues, *_ = check(body, "", when)
             if not any(i.blocking for i in issues):
                 break
@@ -728,7 +762,7 @@ def tools(data: Callable[[], CaseData], folder: Callable[[], Path], examples_dir
              schema({"name": S, "content": S, "report_type": S}, ["name", "content"]), report_save),
         Tool("report_finalize", "Save the final copy (report_<name>_final.md) of the latest draft, or of `version`, "
              "including any edits the analyst made to it. Needs the analyst's approval; call it only when the analyst says "
-             "the report is final.", schema({"name": S, "version": I}, ["name"]), report_finalize),
+             "the report is final.", schema({"name": S, "version": I}, ["name"]), report_finalize, prepare=prepare_final),
         Tool("report_list", "List the case's report drafts and finals, and which ones the analyst edited.", schema({}),
              report_list),
         Tool("report_read", "Read a report draft or final by name (latest draft if only the report name is given).",

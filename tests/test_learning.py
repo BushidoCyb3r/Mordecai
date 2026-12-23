@@ -180,7 +180,8 @@ def test_learning_queue_in_the_dashboard(tmp_path, monkeypatch):
         mid = q["memories"][0]["id"]
         assert q["memories"][0]["title"] == "Proxy is 10.0.0.9" and q["pending"] == [] and q["counts"]["all"] == 1
         assert c.get("/api/learning?scope=nonsense").status_code == 400
-        r = c.post(f"/api/memory/{mid}", json={"action": "edit", "title": "Proxy squid01 is 10.0.0.9:3128",
+        r = c.post(f"/api/memory/{mid}", json={"action": "edit", "updated": q["memories"][0]["updated"],
+                                                "title": "Proxy squid01 is 10.0.0.9:3128",
                                                 "content": "squid01 on 10.0.0.9:3128", "approve": True}, headers=H)
         assert r.json()["ok"]
         m = [x for x in c.get("/api/memory?status=approved").json() if x["id"] == mid][0]
@@ -346,10 +347,10 @@ def test_review_recommends_and_the_analyst_approves_in_one_step(tmp_path, monkey
         q = c.get("/api/learning?scope=conversation").json()
         assert q["recommended"]["approve_memories"] == [1] and q["recommended"]["reject_memories"] == [2]  # 999 ignored
         assert "matches the proxy logs" in q["recommended"]["reasons"]
-        r = c.post("/api/learning/approve-recommended", json={"seen": {"1": "an older time"}}, headers=H).json()
+        r = c.post("/api/learning/approve-recommended", json={"recommended": q["recommended"], "seen": {"1": "an older time"}}, headers=H).json()
         assert r == {"ok": True, "memories": 0, "changed": [1], "skills": 0}  # rewritten since the page was opened
         seen = {str(m["id"]): m["updated"] for m in q["memories"]}
-        r = c.post("/api/learning/approve-recommended", json={"seen": seen}, headers=H).json()
+        r = c.post("/api/learning/approve-recommended", json={"recommended": q["recommended"], "seen": seen}, headers=H).json()
         assert r == {"ok": True, "memories": 1, "changed": [], "skills": 0}
         mems = {m["id"]: m["status"] for m in c.get("/api/memory").json()}
         assert mems[1] == "approved" and mems[2] == "candidate"  # the rejection stays the analyst's call
@@ -520,18 +521,25 @@ def test_learned_memories_hold_the_analysts_words_not_the_agents_text(tmp_path, 
 
 def test_denials_keep_their_reasons_and_a_changed_verdict_retires_the_old_lesson(tmp_path, monkeypatch):
     h, _ = harness(tmp_path, monkeypatch, {"lead": []})
-    for host, why in (("ws01", "in use"), ("ws01", "wait for the image"), ("ws02", "is the honeypot"), ("ws01", "in use")):
-        h.executor.denials.append({"agent": "a", "tool": "edr__isolate", "args": {"host": host}, "reason": f"analyst DENIED: {why}"})
+    for n, (host, why) in enumerate((("ws01", "in use"), ("ws01", "wait for the image"), ("ws02", "is the honeypot"), ("ws01", "in use"))):
+        h.executor.denials.append({"agent": "a", "tool": "edr__isolate", "args": {"host": host, "note": f"free text number {n}"}, "reason": f"analyst DENIED: {why}"})
     h._learn_denials()
+    for suffix in ("one", "two"):
+        h.executor.denials.append({"agent": "a", "tool": "edr__isolate", "args": {"host": "ws01"},
+                                   "reason": "analyst DENIED: " + "a" * 200 + suffix})
+    h._learn_denials()
+    assert len(h.memory.list("approved", "feedback")) == 5
     fb = " ".join(m["content"] for m in h.memory.list("approved", "feedback"))
     assert fb.count("in use") == 1 and "wait for the image" in fb and "is the honeypot" in fb
 
     h.case.add_finding("Beacon", "high", "d")
     h.case.add_finding("Other", "high", "d")
     titles = lambda: sorted(m["title"] for k in ("ttp", "false_positive") for m in h.memory.list("approved", k))  # noqa: E731
-    h.set_verdict("FIN-0002", "benign")
+    h.set_verdict("FIN-0002", "benign", "The analyst marked finding FIN-0001 (Beacon) benign.")
     h.set_verdict("FIN-0001", "benign")
     assert titles() == ["Benign: Beacon", "Benign: Other"]
+    lesson = next(m for m in h.memory.list("approved", "false_positive") if m["title"] == "Benign: Beacon")
+    h.memory.edit(lesson["id"], lesson["title"], "Corrected by an analyst")
     h.set_verdict("FIN-0001", "tp")
     assert titles() == ["Benign: Other", "Confirmed: Beacon"]
     h.set_verdict("FIN-0001", "inconclusive")

@@ -17,6 +17,7 @@ until the analyst deletes it. Skills: see skills.py.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import json
 import os
@@ -36,7 +37,7 @@ import yaml
 from .audit import AuditLog, install_key
 from .case import Case
 from .config import HarnessConfig
-from .history import ChatStore
+from .history import ChatStore, process_start
 from .llm import LLMBackend, ToolSpec, make_backend
 from .llm.base import LoopDetector, RepetitionLoop, ToolCall, estimate_tokens, message_chars
 from .mcp_manager import McpManager
@@ -160,6 +161,7 @@ def load_experts(cfg: HarnessConfig) -> dict[str, ExpertDef]:
 # Agent loop
 # ---------------------------------------------------------------------------
 DELTA_INTERVAL_S = 0.05  # streamed text is batched into one "delta" event per ~50 ms per agent
+_LIVE_OPS: set[str] = set()  # the operations running in this process
 MAX_EMPTY_REPLIES = 2    # small local models sometimes stop with an empty reply; ask them to answer instead
 MAX_CONTINUES = 2        # an answer that hits the model's output limit is continued at most this many times
 CUT_OFF = ("length", "max_tokens")  # stop reasons that mean the reply is not whole
@@ -349,6 +351,8 @@ class Agent:
         # results of the current step's tool calls that have finished (call id -> [content, is_error]); saved with
         # each checkpoint, so a resumed operation never runs a finished call twice
         self.partial: dict[str, list[Any]] = {}
+        self.fragments: list[str] = []
+        self.revision = ""
         self.facts: Callable[[int], str] | None = None  # the case's records in at most n characters (set by the harness)
         self.compact_request: tuple[str, str] | None = None  # "Compact now" during a turn: (what to keep, who asked)
         self._compact_again = 0  # after a compaction, also a failed one: the context size (tokens) at which to compact again
@@ -365,6 +369,7 @@ class Agent:
         """Start a turn: close any tool calls an interrupted earlier turn left open, add the message, checkpoint.
         task: the request itself when `text` holds more (memories, case state); compaction keeps it word for word."""
         self._close_open_calls("NOT EXECUTED - the operation was interrupted before this ran")
+        self._show_fragments()
         self.messages.append({"role": "user", "content": text, "_task": task or True})
         self.terminal = None  # compact_request stays: it may have been made while subagents reflected, before this turn
         self._compact_again = 0
@@ -446,7 +451,6 @@ class Agent:
     async def _loop(self) -> str:
         final = ""
         empty = loops = 0
-        parts: list[str] = []  # an answer that came in several replies
         for _ in range(self.max_steps):
             if self.inbox:
                 notes, self.inbox = self.inbox, []
@@ -467,30 +471,32 @@ class Agent:
                     break
                 continue
             if not resp.tool_calls:
+                if self.fragments:
+                    if not self.fragments[-1].strip() and empty < MAX_EMPTY_REPLIES:  # cut off before it wrote anything
+                        empty += 1
+                        self.fragments.pop()
+                        del self.messages[-2:]
+                        if not self.fragments:
+                            self.messages.append({"role": "user", "content": EMPTY_REPLY_NUDGE})
+                    continue
                 if not resp.text.strip() and empty < MAX_EMPTY_REPLIES:
                     empty += 1
                     self.messages.pop()  # an empty assistant turn is noise (and some servers reject it on replay)
                     self.messages.append({"role": "user", "content": EMPTY_REPLY_NUDGE})
                     continue
-                cut = resp.stop_reason in CUT_OFF
-                parts.append(CUT_MARK.sub("", resp.text) if cut else resp.text)
-                if cut and len(parts) <= MAX_CONTINUES:
-                    self.messages.append({"role": "user", "content": CUT_NUDGE})
-                    continue
-                final = "".join(parts) + (CUT_NOTE if cut else "")
+                final = resp.text
                 break
-            parts = []
             await self._run_calls(resp.tool_calls, resp.text)
             if self.terminal is not None:
                 final = self.terminal.get("summary", "")
                 break
         else:
+            self._show_fragments()  # the final report stands alone
             self.messages.append({"role": "user", "content": (
                 "Step budget exhausted. Do not call tools. Give your final report now: what you did, what you "
                 "found (with evidence), what remains open, and recommended next steps.")})
             try:
-                resp = await self._step([])
-                final = resp.text + (CUT_NOTE if resp.stop_reason in CUT_OFF else "")
+                final = (await self._step([], last=True)).text
             except RepetitionLoop as e:
                 self._loop_guard(e, MAX_LOOP_RETRIES + 1)
                 final = self.LOOP_GIVE_UP
@@ -515,7 +521,7 @@ class Agent:
             self.messages.append({"role": "user", "content": LOOP_NUDGE.format(snippet=f'"{snippet}"')})
         return give_up
 
-    async def _step(self, tools: list[ToolSpec]) -> Any:
+    async def _step(self, tools: list[ToolSpec], last: bool = False) -> Any:
         """One model call: stream its text, record usage, append the reply, then emit text and telemetry.
 
         The text event comes before telemetry so a client can swap the streamed draft for the final text in one go.
@@ -542,9 +548,26 @@ class Agent:
             if sink:
                 sink.discard()
             raise RepetitionLoop(unit, "text")
-        self.messages.append(resp.assistant_message)
+        cut = resp.stop_reason in CUT_OFF and not resp.tool_calls
+        if resp.tool_calls:
+            self._show_fragments()
+        elif cut and not last and len(self.fragments) < MAX_CONTINUES:
+            self.fragments.append(CUT_MARK.sub("", resp.text))
+            self.messages.extend([resp.assistant_message, {"role": "user", "content": CUT_NUDGE}])
+            if sink:
+                sink.discard()
+        elif cut or self.fragments:
+            resp.text = "".join(self.fragments) + (CUT_MARK.sub("", resp.text) + CUT_NOTE if cut else resp.text)
+            for _ in self.fragments:
+                if self.messages[-1].get("content") != CUT_NUDGE or self.messages[-2]["role"] != "assistant":
+                    break
+                del self.messages[-2:]
+            self.fragments.clear()
+            resp.assistant_message = {"role": "assistant", "content": resp.text}
+        if not self.fragments:
+            self.messages.append(resp.assistant_message)
         self.checkpoint()
-        if resp.text.strip():
+        if not self.fragments and resp.text.strip():
             self.on_event("text", {"agent": self.name, "agent_id": self.agent_id, "text": resp.text.strip(),
                                    "final": not resp.tool_calls})
         out_tokens = resp.usage.get("output", 0)
@@ -579,7 +602,14 @@ class Agent:
     def repair(self, reason: str = "cancelled by analyst") -> None:
         """After an interrupted turn, close any tool calls left without results so the history stays valid."""
         self._close_open_calls(f"NOT EXECUTED - {reason}")
+        self._show_fragments()
         self.save()
+
+    def _show_fragments(self) -> None:
+        """The parts of a cut-off answer go to the feed as they are when no continuation completes them."""
+        if text := "".join(self.fragments).strip():
+            self.on_event("text", {"agent": self.name, "agent_id": self.agent_id, "text": text, "final": False})
+        self.fragments.clear()
 
     # ---- compaction: older messages become notes (compaction.py) -------------------------------------
     def _fixed_tokens(self) -> int:
@@ -694,10 +724,12 @@ class Agent:
 
     def export_state(self) -> dict[str, Any]:
         return {"name": self.name, "agent_id": self.agent_id, "model": self.backend.profile_name, "usage": self.usage,
-                "messages": self.messages[1:], "partial": self.partial, "terminal": self.terminal}
+                "messages": self.messages[1:], "partial": self.partial, "fragments": self.fragments, "terminal": self.terminal}
 
     def restore(self, state: dict[str, Any]) -> None:
         """Resume from a saved state under a fresh system prompt (session details change between runs)."""
+        self.revision = state.get("_revision", "")
+        self.fragments = list(state.get("fragments", []))
         msgs = state.get("messages") or []
         for m in msgs:  # provider-private blocks are bound to the old prompt prefix
             m.pop("_native", None)
@@ -828,6 +860,10 @@ class Harness:
         gated = self.policy.gate_all_experts
         if agent in gated:
             return f"the {agent} needs analyst approval for every action"
+        if self.conversation and not self.gate_reason:
+            gate = self.history.first_event(self.conversation["id"], "gate_on")
+            if gate:
+                self.gate_reason = gate["data"]["reason"]
         if self.gate_reason:
             return self.gate_reason
         if tool == "subagent_spawn" and str(arguments.get("expert", "")) in gated:
@@ -904,8 +940,6 @@ class Harness:
         return c
 
     def new_conversation(self) -> None:
-        if self.lead:
-            self.lead.save()
         self.conversation = None
         self.gate_reason = ""
         self.lead = self._new_lead()
@@ -1154,13 +1188,13 @@ class Harness:
         """The latest review recommendation in this conversation, reduced to items still waiting for review."""
         if not self.conversation:
             return None
-        recs = [e for e in self.history.events(self.conversation["id"]) if e["kind"] == "learning_recommendation"]
+        recs = self.history.events_of(self.conversation["id"], "learning_recommendation")
         if not recs:
             return None
         rec = recs[-1]["data"]
         mems = {m["id"] for m in self.memory.pending(conversation_id=self.conversation["id"])}
         vers = {v["id"] for v in self.skills.pending()}
-        return {"approve_memories": [i for i in rec.get("approve_memories", []) if i in mems],
+        return {"event": recs[-1]["id"], "approve_memories": [i for i in rec.get("approve_memories", []) if i in mems],
                 "approve_skill_versions": [i for i in rec.get("approve_skill_versions", []) if i in vers],
                 "reject_memories": [i for i in rec.get("reject_memories", []) if i in mems], "reasons": rec.get("reasons", "")}
 
@@ -1192,6 +1226,10 @@ class Harness:
         if self.conversation is None and len(agent.messages) <= 1:
             return
         conv = self._conv()
+        state = agent.export_state()
+        if agent.agent_id in self.subagents:
+            state["meta"] = self.subagents[agent.agent_id].meta()
+        agent.revision = self.history.save_agent(conv["id"], agent.agent_id, state, agent.revision)
         if transcript:
             d = self.case.dir / "transcripts" / conv["id"]
             d.mkdir(parents=True, exist_ok=True)
@@ -1199,10 +1237,6 @@ class Harness:
                 "agent": agent.name, "agent_id": agent.agent_id, "model": agent.backend.profile_name, "usage": agent.usage,
                 "tools": [{"name": t.name, "description": t.description, "parameters": t.parameters} for t in agent.tools],
                 "messages": agent.messages}, indent=1, default=str))
-        state = agent.export_state()
-        if agent.agent_id in self.subagents:
-            state["meta"] = self.subagents[agent.agent_id].meta()
-        self.history.save_agent(conv["id"], agent.agent_id, state)
 
     # ---- hand-offs: reports, references and shared outputs (handoff.py) ---------------------------
     def _find_report(self, ref: str) -> dict[str, Any] | None:
@@ -1610,7 +1644,7 @@ class Harness:
         assert sa.agent
         self.op_assigned += 1
         sa.status, sa.stop_requested = "queued", False
-        sa.agent.add_user(text)  # the task is saved before it waits for a slot, so a restart cannot lose it
+        sa.agent.add_user(self.executor.redactor.redact(text)[0])  # the task is saved before it waits for a slot, so a restart cannot lose it
         return await self._drive_sub(sa, sa.agent.resume)
 
     async def _drive_sub(self, sa: SubAgent, work: Callable[[], Any]) -> str:
@@ -1738,14 +1772,15 @@ class Harness:
         if not self.case.data.get("investigation"):
             with self.case.change() as d:
                 d["investigation"] = d.get("investigation") or text
-        parts = [text]
+        parts = []
         if mem := self.memory.context_block(text):
             parts.append(mem)
         if self.skills.relevant(LEAD, text, 1):
             parts.append(self.skills.index_block(LEAD, text))
         if mem or self.case.data["findings"]:
             parts.append(f"# Current case state\n{self.case.summary(10)}")
-        return await self.lead.turn("\n\n".join(parts), text)
+        context, _ = self.executor.redactor.redact("\n\n".join(parts))
+        return await self.lead.turn(text + ("\n\n" + context if context else ""), text)
 
     def check_compact(self) -> None:
         """Raises when there is nothing to compact, or when an interrupted operation still needs this context."""
@@ -1805,7 +1840,7 @@ class Harness:
                   + f"\n\n# Plans and reports the analyst edited after an agent saved them\n{self._analyst_edits()}"
                   + f"\n\n# Unreviewed memories written in this conversation\n{self._unreviewed_block(conv_id)}"
                   + f"\n\n# Unreviewed skill versions proposed in this conversation\n{self._unreviewed_skills_block(conv_id)}")
-        text = await self.lead.turn(prompt)
+        text = await self.lead.turn(self.executor.redactor.redact(prompt)[0])
         summary = self.what_we_learned(conv_id)
         self.emit("learning_summary", {"text": summary})
         return f"{text}\n\n{summary}"
@@ -1853,7 +1888,11 @@ class Harness:
         first: the analyst chose to do something else."""
         if self.interrupted_operation():
             self.end_interrupted("a new request was started instead")
-        self.op = self.history.op_create(self._conv()["id"], kind, label, playbook, os.getpid(), time.time())
+        conv = self._conv()["id"]
+        if self.lead and self.lead.revision != self.history.lead_revision(conv):
+            self.open_conversation(conv)
+        self.op = self.history.op_create(conv, kind, label, playbook, os.getpid(), time.time())
+        _LIVE_OPS.add(self.op["id"])
         self.budget = Budget(self.cfg.budgets, self.emit)
         self.op_assigned = 0
         return self.op
@@ -1864,11 +1903,12 @@ class Harness:
         other arguments is left out (see _facts)."""
         for d in self.executor.denials:
             args = d["args"] if isinstance(d["args"], dict) else {}
-            shown, omitted = [], 0
+            shown, omitted, facts = [], 0, {}
             for k, v in args.items():
                 vals = v if isinstance(v, list) else [v]
                 good = _facts(vals)
                 if vals and len(good) == len(vals) and _FACT.fullmatch(str(k)):
+                    facts[k] = good
                     shown.append(f"{k}={','.join(good)}"[:200])
                 else:
                     omitted += 1
@@ -1876,7 +1916,8 @@ class Harness:
             more = f" ({omitted} free-text argument(s) left out)" if omitted else ""
             # the title holds the target and the reason: only the same denial again replaces an earlier one
             why = _line(d["reason"].removeprefix("analyst DENIED: "))
-            self.memory.add("feedback", f"Analyst denied {d['tool']} ({', '.join(shown)[:150] or self.case.id}): {why}",
+            digest = hashlib.sha256(json.dumps([facts, d["reason"]], sort_keys=True, default=str).encode()).hexdigest()[:16]
+            self.memory.add("feedback", f"Analyst denied {d['tool']} ({', '.join(shown)[:150] or self.case.id}): {why} [{digest}]",
                             f"Agent {d['agent']} requested {d['tool']} with {what}{more}. {d['reason']}",
                             tags=[d["tool"]], source="analyst")
         self.executor.denials.clear()
@@ -1913,13 +1954,13 @@ class Harness:
 
     def op_end(self, status: str, note: str = "") -> None:
         """done | stopped | failed; interrupted (a shutdown or crash cut it off: it can be resumed)."""
+        op, self.op = self.op, None  # first: when saving fails, the next message can still end it
+        if op:
+            _LIVE_OPS.discard(op["id"])
         if status != "interrupted":
             self._learn_denials()
-        if not self.op:
-            return
-        self.history.op_update(self.op["id"], status=status, note=note[:500],
-                               ended=None if status == "interrupted" else time.time())
-        self.op = None
+        if op:
+            self.history.op_update(op["id"], status=status, note=note[:500], ended=None if status == "interrupted" else time.time())
 
     def interrupted_operation(self) -> dict[str, Any] | None:
         """The operation in this conversation that a restart or a crash cut off, with whether it can be resumed and
@@ -1930,14 +1971,18 @@ class Harness:
         if not op or op["status"] not in ("running", "interrupted") or (self.op and self.op["id"] == op["id"]):
             return None
         if op["status"] == "running":
-            if op["pid"] != os.getpid() and _pid_alive(int(op["pid"] or 0)):
-                return None  # another process (the CLI) is running it
-            self.history.op_update(op["id"], status="interrupted")
+            if op["id"] in _LIVE_OPS or (op["pid"] != os.getpid() and op["pid_start"] is not None
+                                         and process_start(op["pid"]) == op["pid_start"]):
+                return None  # it is running, here or in another process (the CLI)
+            self.history.op_update(op["id"], expected="running", status="interrupted")
             op["status"] = "interrupted"
+        if self.lead and self.lead.revision != self.history.lead_revision(op["conversation_id"]):
+            self.open_conversation(op["conversation_id"])
         waiting = self.history.approvals(op["conversation_id"], ("pending", "approved_later", "denied_later"), op["id"])
         resumable = op["kind"] in RESUMABLE_KINDS and bool(self.lead and self.lead.unfinished())
         if op["kind"] in RESUMABLE_KINDS and not resumable and not waiting:
-            self.history.op_update(op["id"], status="done", ended=time.time(), note="had finished before the interruption")
+            self.history.op_update(op["id"], expected="interrupted", status="done", ended=time.time(),
+                                   note="had finished before the interruption")
             return None
         return {**op, "resumable": resumable, "approvals": waiting}
 
@@ -1949,8 +1994,10 @@ class Harness:
             raise ValueError("there is no interrupted operation to resume in this conversation")
         assert self.lead
         self.refresh_models()
-        self.history.op_update(op["id"], status="running", pid=os.getpid(), kind="resume" if op["kind"] == "investigation" else op["kind"])
+        self.history.op_update(op["id"], expected="interrupted", status="running", pid=os.getpid(),
+                               kind="resume" if op["kind"] == "investigation" else op["kind"])
         self.op = {**op, "status": "running"}
+        _LIVE_OPS.add(op["id"])
         self.op_assigned = 0
         self.budget = Budget(self.cfg.budgets, self.emit)  # a resumed operation gets a fresh budget
         self.audit.record("operation_resumed", operation=op["id"], label=op["label"])
@@ -1963,6 +2010,19 @@ class Harness:
         op = self.interrupted_operation()
         if not op:
             return None
+        self.history.op_update(op["id"], expected="interrupted", status="running", pid=os.getpid())
+        try:
+            self._close_interrupted(op, reason)
+        except BaseException:
+            self.history.op_update(op["id"], status="interrupted")
+            raise
+        self.history.op_update(op["id"], status="ended", ended=time.time(), note=reason[:500])
+        self.audit.record("operation_ended", operation=op["id"], label=op["label"], reason=reason)
+        self.emit("run_end", {"label": op["label"], "ok": False, "stopped": True, "ended": True,
+                              "text": f"The interrupted operation was ended: {reason}."})
+        return op
+
+    def _close_interrupted(self, op: dict[str, Any], reason: str) -> None:
         why = f"the operation was interrupted and then ended ({reason})"
         if self.lead and self.lead.unfinished():
             self.lead.repair(why)
@@ -1975,13 +2035,8 @@ class Harness:
             if sa.agent and sa.agent.unfinished():
                 sa.status = "interrupted"
                 sa.agent.repair(why)
-        self.history.op_update(op["id"], status="ended", ended=time.time(), note=reason[:500])
         for r in op["approvals"]:
             self.history.approval_update(r["id"], status="expired", note=why[:500])
-        self.audit.record("operation_ended", operation=op["id"], label=op["label"], reason=reason)
-        self.emit("run_end", {"label": op["label"], "ok": False, "stopped": True, "ended": True,
-                              "text": f"The interrupted operation was ended: {reason}."})
-        return op
 
     async def operation(self, kind: str, work: Callable[[], Any], label: str = "", playbook: str = "") -> str:
         """Run an investigation, a resume or a retrospective as a recorded operation (the CLI; the dashboard records
@@ -1994,7 +2049,11 @@ class Harness:
             self.op_end("interrupted")
             raise
         except BudgetExceeded as e:
-            return self.budget_stop(str(e))
+            try:
+                return self.budget_stop(str(e))
+            finally:
+                if self.op:  # it could not be saved (a full disk)
+                    self.op_end("failed", "the end of the run could not be saved")
         except BaseException as e:
             self.op_end("failed", f"{type(e).__name__}: {e}")
             raise
@@ -2012,14 +2071,14 @@ class Harness:
         agent's description stays in the case file (see _facts)."""
         if verdict not in ("tp", "fp", "benign", "inconclusive"):
             raise ValueError("verdict must be tp, fp, benign or inconclusive")
-        if not self.case.set_verdict(finding_id, verdict, note):
-            return False
-        self.audit.record("finding_verdict", finding=finding_id, verdict=verdict, note=note, by=by or self.cfg.operator)
-        f = next(x for x in self.case.data["findings"] if x["id"] == finding_id)
-        for kind in {"tp": ["false_positive"], "inconclusive": ["false_positive", "ttp"]}.get(verdict, ["ttp"]):
-            for m in self.memory.list("approved", kind, limit=-1):  # what an earlier verdict on this finding taught
-                if m["case_id"] == self.case.id and f"The analyst marked finding {finding_id} (" in m["content"]:
-                    self.memory.set_status(m["id"], "retired", by or self.cfg.operator)
+        return self.case.set_verdict(finding_id, verdict, note,
+                                     lambda f: self._learn_verdict(f, verdict, note, by or self.cfg.operator))
+
+    def _learn_verdict(self, f: dict[str, Any], verdict: str, note: str, by: str) -> None:
+        # Keep the case writer lock until the lesson matches the verdict.
+        finding_id = f["id"]
+        self.audit.record("finding_verdict", finding=finding_id, verdict=verdict, note=note, by=by)
+        self.memory.retire_verdict(finding_id, by)
         if verdict in ("fp", "benign", "tp"):
             techs, assets = _facts(f.get("attack_techniques") or []), _facts(f.get("affected_assets") or [])
             word = {"fp": "a false positive", "benign": "benign", "tp": "a true positive"}[verdict]
@@ -2029,11 +2088,10 @@ class Harness:
                     + f" (The agent's description of {finding_id} is in case {self.case.id}; it is not repeated here.)")
             if verdict == "tp":  # tradecraft confirmed in this network
                 self.memory.add("ttp", f"Confirmed: {_line(f.get('title', ''), 100)}", body, tags=techs,
-                                attack_techniques=techs, source="analyst")
+                                attack_techniques=techs, source="analyst", finding_id=finding_id)
             else:
                 self.memory.add("false_positive", f"Benign: {_line(f.get('title', ''), 100)}", body, tags=techs,
-                                source="analyst")
-        return True
+                                source="analyst", finding_id=finding_id)
 
     def remember(self, kind: str, title: str, content: str) -> int:
         return self.memory.add(kind, title.strip(), content.strip(), source="analyst")
@@ -2065,24 +2123,10 @@ class Harness:
         self.audit.record("model_switch", model=name, by=by or self.cfg.operator)
 
     async def close(self) -> None:
-        if self.lead:
-            self.lead.save()
         self.audit.record("session_end", session=self.session)
         await self.mcp.aclose()
         for b in [*self.backends.values(), *self.retired_backends]:
             await b.aclose()
-
-
-def _pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
 
 
 def _purge(store: ChatStore, case_dir: Path, conv: dict[str, Any], audit: AuditLog, by: str) -> None:

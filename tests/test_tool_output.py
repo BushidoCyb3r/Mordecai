@@ -188,3 +188,34 @@ def test_hashing_evidence_does_not_stop_the_event_loop(tmp_path, monkeypatch):
     asyncio.run(go())
     assert on == [False, False, False]
     assert [c["action"] for c in fx.case.data["evidence"][0]["custody"]] == ["registered", "verified: match"]
+
+def test_one_line_across_batches_is_not_silently_split(tmp_path, monkeypatch):
+    from mordecai.tools import forensics
+    monkeypatch.setattr(forensics, "BATCH", 65536)
+    fx = _forensics(tmp_path)
+    prog = _program(tmp_path, "print('x' * 65533 + 'NEEDLE')")
+    assert "NEEDLE" in asyncio.run(fx._first_lines([prog], 1, "NEEDLE"))
+    _program(tmp_path, "print('x' * 200000 + 'NEEDLE')")
+    assert "NEEDLE\n[a line over" in asyncio.run(fx._first_lines([prog], 1, "NEEDLE"))
+    _program(tmp_path, "print('x' * 200000); print('NEEDLE')")
+    assert "\nNEEDLE" in "\n" + asyncio.run(fx._first_lines([prog], 1, "NEEDLE"))
+    monkeypatch.setattr(forensics, "MAX_CAPTURE", 1024)
+    _program(tmp_path, "for i in range(20): print('x' * 1000)")
+    out = asyncio.run(fx._first_lines([prog], 20))
+    assert len(out) < 1200 and "OUTPUT CUT" in out
+
+
+def test_timeout_kills_children_even_if_the_parent_exited(tmp_path):
+    from mordecai.tools.forensics import collect
+    marker = tmp_path / "survived"
+    prog = _program(tmp_path, f"""import os, time
+if not os.fork():
+    time.sleep(0.8)
+    open({str(marker)!r}, "w").close()""")
+
+    async def go():
+        proc = await asyncio.create_subprocess_exec(prog, stdout=asyncio.subprocess.PIPE, start_new_session=True)
+        assert (await collect(proc, 100, 0.3))[-1]
+        await asyncio.sleep(0.8)
+        assert not marker.exists()
+    asyncio.run(go())

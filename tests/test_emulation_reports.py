@@ -321,6 +321,8 @@ def test_values_and_units():
     assert ("url", "https://x.example/a") in kinds and ("domain", "evil.example.com") in kinds
     assert not any(v in ("SHA256", "RFC1918", "e.g") for _, v in vals)
     units = reports._units("# T\nOne fact 10.0.0.1. [FIN-0001]\n| a | b |\n|---|---|\n```\nquery 10.0.0.2\n```\n## Questions\n- why 10.0.0.3?\n")
+    for heading, exempt in {"8. Questions / gaps": True, "**Intelligence gaps**": True, "Data sources": True, "Resources": False}.items():
+        assert reports._units(f"## {heading}\nOne fact 10.0.0.1.\n")[0][2] is exempt, heading
     assert units[0][1] == "One fact 10.0.0.1. [FIN-0001]" and units[-1][2] is True and units[2][3] is True
 
 

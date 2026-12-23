@@ -37,6 +37,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
 from .. import saferx, vault
+from ..audit import fcntl
 from .common import ACTION, READ, dumps, env, tool_factory
 
 mcp = MCPServer("velociraptor", instructions=(
@@ -298,6 +299,17 @@ def flow_uploads(client_id: str, flow_id: str) -> str:
                       {"CaClient": _check(_CLIENT_RE, client_id, "client_id"), "CaFlow": _check(_FLOW_RE, flow_id, "flow_id")}))
 
 
+@contextmanager
+def _download_folder(flow: Path) -> Iterator[Path]:
+    # Endpoint files may themselves be named *.part. Keep staging and the flow lock outside that namespace.
+    staging = flow.with_name(f".{flow.name}.partial")
+    with open(flow.with_name(f".{flow.name}.lock"), "a") as lock:
+        if fcntl:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        with vault.writable(flow), vault.writable(staging):
+            yield staging
+
+
 @tool(READ)
 def download_flow_uploads(client_id: str, flow_id: str, path_regex: str = "", max_total_mb: int = 65536) -> str:
     """Download files a collection uploaded (memory images, triage files, binaries) into the evidence VAULT on the
@@ -321,7 +333,7 @@ def download_flow_uploads(client_id: str, flow_id: str, path_regex: str = "", ma
     root = vault.ensure(Path(DOWNLOAD_DIR).resolve())
     flow_dir = root / cid / fid
     os.chmod(vault.ensure(root / cid), 0o700)
-    with _stub() as stub, vault.writable(flow_dir):
+    with _download_folder(flow_dir) as staging, _stub() as stub:
         for u in ups:
             parts = [re.sub(r"[^A-Za-z0-9._ -]", "_", c) for c in (u.get("cc") or [Path(u["client_path"]).name])
                      if c not in ("", ".", "..")]
@@ -333,7 +345,7 @@ def download_flow_uploads(client_id: str, flow_id: str, path_regex: str = "", ma
                             **({} if have in sizes else {"error": f"INCOMPLETE: the stored copy has {have} bytes, expected "
                                f"{max(sizes)}. Do not analyze it: ask the analyst to move it out of the vault, then download again"})})
                 continue
-            part = dest.with_name(dest.name + ".part")  # gets its real name only when it is complete
+            part = staging / (hashlib.sha256(str(dest.relative_to(flow_dir)).encode()).hexdigest() + ".part")
             part.unlink(missing_ok=True)
             sha, md5, off = hashlib.sha256(), hashlib.md5(usedforsecurity=False), 0  # md5: Velociraptor's id; FIPS-safe
             with vault.open_new(part) as fh:
@@ -355,6 +367,7 @@ def download_flow_uploads(client_id: str, flow_id: str, path_regex: str = "", ma
                         break
             expected = int(u.get("file_size") or 0)
             if off in sizes:
+                dest.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(part, dest)
                 stored = vault.seal_file(dest)
             else:
