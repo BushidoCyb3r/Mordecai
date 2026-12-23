@@ -344,8 +344,8 @@ def test_sigma_backtest_flags_a_zero_on_fields_without_data(monkeypatch):
 
     def handler(method, path, body):
         if "terminate_after" in body:  # the field check
-            return httpx.Response(200, json={"hits": {"total": {
-                "value": has[body["query"]["bool"]["filter"][0]["exists"]["field"]]}, "hits": []}})
+            n = has[body["query"]["bool"]["filter"][0]["exists"]["field"]]  # Elasticsearch says when it stopped at the first
+            return httpx.Response(200, json={"terminated_early": bool(n), "hits": {"total": {"value": n}, "hits": []}})
         return httpx.Response(200, json={"hits": {"total": {"value": 0}, "hits": []}})
 
     mock(so, "https://so.invalid:9200", handler, [])

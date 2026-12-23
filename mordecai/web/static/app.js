@@ -125,6 +125,7 @@ function toast(msg, err) {
 async function api(path, body) {
   const opts = { credentials: "same-origin", headers: {} };
   if (body !== undefined) {
+    if (S.st?.case?.id) opts.headers["X-CA-Case"] = S.st.case.id;
     opts.method = "POST"; opts.body = JSON.stringify(body);
     opts.headers["Content-Type"] = "application/json"; opts.headers["X-CA-Request"] = "1";
   }
@@ -1519,6 +1520,7 @@ function settleSubs(st) {
   }
 }
 function applyState(st) {
+  if (S.st && S.st.case.id !== st.case.id) { location.reload(); return false; }
   const prevCase = S.st ? JSON.stringify(S.st.case) : "";
   S.st = st;
   S.running = st.running; S.runLabel = st.run_label;
@@ -2056,7 +2058,7 @@ function memoryReviewCard(m, page, advice = "") {
     const content = el("textarea", { class: "field", rows: 6, "aria-label": `Content of M${m.id}` });
     content.value = m.content;
     const save = (approve) => async () => {
-      try { const r = await api("/api/memory/" + m.id, { action: "edit", title: title.value, content: content.value, approve }); toast(approve ? `M${m.id} corrected and approved` + replacedNote(r) : `M${m.id} saved`); done(); } catch (e) { toast(e.message, true); }
+      try { const r = await api("/api/memory/" + m.id, { action: "edit", updated: m.updated, title: title.value, content: content.value, approve }); toast(approve ? `M${m.id} corrected and approved` + replacedNote(r) : `M${m.id} saved`); done(); } catch (e) { toast(e.message, true); }
     };
     clear(card).append(el("div", { css: { display: "flex", flexDirection: "column", gap: "8px" } },
       el("div", { class: "mono muted small", text: `Editing M${m.id} · ${m.kind}. The old text stays in the audit log.` }), title, content,
@@ -2166,7 +2168,7 @@ const PAGES = {
       go.addEventListener("click", async () => {
         if (!armed) { armed = true; go.textContent = "Confirm: approve them"; timer = setTimeout(() => { armed = false; go.textContent = `Approve the ${recIds.size + recVers.size} recommended`; }, 5000); return; }
         clearTimeout(timer);
-        try { const r = await api("/api/learning/approve-recommended", { seen: Object.fromEntries(data.memories.map((m) => [m.id, m.updated])) });
+        try { const r = await api("/api/learning/approve-recommended", { recommended: rec, seen: Object.fromEntries(data.memories.filter((m) => recIds.has(m.id)).map((m) => [m.id, m.updated])) });
           toast(`Approved ${r.memories} memories and ${r.skills} skill versions` + (r.changed.length ? `. Changed since you opened the page, read again: ${r.changed.map((i) => "M" + i).join(", ")}` : ""), r.changed.length > 0); renderPage("learning"); scheduleRefresh(); }
         catch (e) { toast(e.message, true); }
       });

@@ -145,14 +145,20 @@ class ESClient:
             raise RuntimeError(f"the search hit the {self.search_timeout} limit on the cluster and returned only part "
                                "of the data: narrow the time window, the index or the query (avoid leading wildcards) "
                                "and run it again")
+        if isinstance(res, dict):
+            clusters = res.get("_clusters") or {}
+            early = res.get("terminated_early") and not (search and body.get("terminate_after") == 1)  # 1: "is there any?"
+            if early or any(clusters.get(k) for k in ("failed", "partial", "skipped")):
+                raise RuntimeError("the search ended early or missed clusters, so counts and zeros would be wrong")
         shards = (res.get("_shards") or {}) if isinstance(res, dict) else {}
         if shards.get("failed") or (isinstance(res, dict) and (res.get("is_partial") or res.get("shard_failures"))):
             # HTTP 200 with part of the data (a shard down, or a query some indices could not parse): same rule
-            why = [((f.get("reason") or {}).get("caused_by") or f.get("reason") or {}).get("reason") or "no reason given"
-                   for f in (shards.get("failures") or res.get("shard_failures") or [{}])[:1]]
+            why = (shards.get("failures") or res.get("shard_failures") or [{}])[0]
+            while isinstance(why, dict):
+                why = why.get("caused_by") or why.get("reason") or "no reason given"
             raise RuntimeError(f"part of the data could not be searched ({shards.get('failed') or 'some'} of "
                                f"{shards.get('total') or 'the'} shards failed), so counts and zeros would be wrong. First "
-                               f"reason: {str(*why)[:500]}. Correct the query (quote values that contain / or :), or "
+                               f"reason: {str(why)[:500]}. Correct the query (quote values that contain / or :), or "
                                "narrow the index; if a shard is down, tell the analyst")
         return res
 
@@ -233,6 +239,7 @@ class ESClient:
     def search_dsl(self, index: str, body: dict[str, Any]) -> str:
         body = dict(body)
         body["size"] = min(int(body.get("size", 50)), self.max_hits)
+        body.pop("terminate_after", None)  # it would count only the first documents
         res = self.req("POST", f"/{check_index(index)}/_search", body)
         return dumps({"total": res.get("hits", {}).get("total"), "hits": [h.get("_source") for h in res.get("hits", {}).get("hits", [])],
                       "aggregations": res.get("aggregations")})

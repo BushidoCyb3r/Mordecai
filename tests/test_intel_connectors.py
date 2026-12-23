@@ -182,3 +182,20 @@ def test_opencti(monkeypatch):
         m.search_entities("x", ["Intrusion-Set; drop"])
     with pytest.raises(ToolError, match="RuntimeError"):
         m.graphql_query("query { nothing }")
+
+def test_connector_batch_limits(monkeypatch):
+    m = load(monkeypatch, "misp", {"MISP_URL": "https://misp.invalid", "MISP_KEY": "x"})
+    o = load(monkeypatch, "opencti", {"OPENCTI_URL": "https://octi.invalid", "OPENCTI_TOKEN": "x"})
+    s = load(monkeypatch, "splunk", {"SPLUNK_URL": "https://splunk.invalid", "SPLUNK_TOKEN": "x"})
+    monkeypatch.setattr(s, "_oneshot", lambda *a: [])
+    monkeypatch.setattr(o, "gql", lambda *a, **kw: {})
+    monkeypatch.setattr(m, "_req", lambda *a, **kw: {})
+    for call, limit in [(m.search_ioc, 50), (m.warninglist_check, 100), (s.ioc_sweep, 50), (o.lookup_ioc, 30)]:
+        vals = [f"x{i}.test" for i in range(limit)]
+        call(vals)
+        with pytest.raises(ToolError, match=f"at most {limit}"):
+            call(vals + ["extra.test"])
+    attr = {"type": "domain", "value": "example.test"}
+    assert json.loads(m.create_event("test", [attr] * 500))["attributes"] == 500
+    with pytest.raises(ToolError, match="at most 500"):
+        m.create_event("test", [attr] * 501)

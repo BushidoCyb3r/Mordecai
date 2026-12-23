@@ -78,9 +78,20 @@ class Memory:
         self.db = sqlite3.connect(db_path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(_SCHEMA)
-        if "conversation_id" not in {r[1] for r in self.db.execute("PRAGMA table_info(memories)")}:
-            self.db.execute("ALTER TABLE memories ADD COLUMN conversation_id TEXT DEFAULT ''")  # older databases
-            self.db.commit()
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            columns = {r[1] for r in self.db.execute("PRAGMA table_info(memories)")}
+            for col in ("conversation_id", "finding_id"):
+                if col not in columns:
+                    self.db.execute(f"ALTER TABLE memories ADD COLUMN {col} TEXT DEFAULT ''")
+            if "finding_id" not in columns:
+                # Link only generated verdicts. Ordinary notes can quote other findings.
+                rows = self.db.execute("SELECT id, content FROM memories WHERE source='analyst' "
+                                       "AND kind IN ('ttp','false_positive') AND content LIKE 'The analyst marked finding %'")
+                for mid, content in rows.fetchall():
+                    match = re.match(r"The analyst marked finding (FIN-\d{4,}) \(", content)
+                    if match and f"(The agent's description of {match[1]} is in case " in content:
+                        self.db.execute("UPDATE memories SET finding_id=? WHERE id=?", (match[1], mid))
         self._lock = threading.Lock()
         self.auto_promote = set(cfg.get("auto_promote_kinds", []))
         self.retrieve_k = int(cfg.get("retrieve_k", 8))
@@ -91,7 +102,7 @@ class Memory:
 
     # ---- core ---------------------------------------------------------------
     def add(self, kind: str, title: str, content: str, tags: list[str] | str = "", attack_techniques: list[str] | str = "",
-            source: str = "agent", case_id: str = "", status: str | None = None) -> int:
+            source: str = "agent", case_id: str = "", status: str | None = None, finding_id: str = "") -> int:
         if kind not in KINDS:
             raise ValueError(f"kind must be one of {KINDS}")
         tags = ",".join(tags) if isinstance(tags, list) else tags
@@ -99,7 +110,8 @@ class Memory:
         if status is None:
             status = "approved" if source == "analyst" or kind in self.auto_promote else "candidate"
         case_id = case_id or self.case_id
-        with self._lock:
+        with self._lock, self.db:
+            self.db.execute("BEGIN IMMEDIATE")
             rows = self.db.execute("SELECT id, status FROM memories WHERE kind=? AND lower(title)=lower(?) "
                                    "AND (status='approved' OR (status='candidate' AND case_id=?)) "  # never another case's
                                    "ORDER BY status='candidate' DESC, id DESC", (kind, title, case_id)).fetchall()
@@ -110,17 +122,17 @@ class Memory:
                 row = next((r for r in rows if r["status"] == "candidate"), None)
             if row:
                 self.db.execute("UPDATE memories SET content=?, tags=?, attack_techniques=?, status=?, case_id=?, "
-                                "conversation_id=?, updated=? WHERE id=?",
+                                "conversation_id=?, finding_id=?, source=?, updated=? WHERE id=?",
                                 (content, tags, attack, "approved" if status == "approved" else row["status"], case_id,
-                                 self.conversation_of(), _now(), row["id"]))
+                                 self.conversation_of(), finding_id, source, _now(), row["id"]))
                 mid = row["id"]
             else:
                 cur = self.db.execute(
                     "INSERT INTO memories(kind,title,content,tags,attack_techniques,source,case_id,conversation_id,"
-                    "status,created,updated) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                    (kind, title, content, tags, attack, source, case_id, self.conversation_of(), status, _now(), _now()))
+                    "finding_id,status,created,updated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (kind, title, content, tags, attack, source, case_id, self.conversation_of(), finding_id,
+                     status, _now(), _now()))
                 mid = cur.lastrowid
-            self.db.commit()
         if self.audit:
             self.audit.record("memory_write", id=mid, kind=kind, title=title, source=source, status=status)
         return int(mid)
@@ -165,24 +177,12 @@ class Memory:
     def feedback(self, mid: int, helpful: bool) -> str:
         col = "helpful" if helpful else "unhelpful"
         with self._lock:
-            n = self.db.execute(f"UPDATE memories SET {col} = {col} + 1, updated=? WHERE id=?", (_now(), mid)).rowcount
+            n = self.db.execute(f"UPDATE memories SET {col} = {col} + 1 WHERE id=?", (mid,)).rowcount
             self.db.commit()
         return f"memory {mid} marked {col}" if n else f"memory {mid} not found"
 
-    def edit(self, mid: int, title: str, content: str, by: str = "") -> bool:
-        """The analyst corrects a memory's title or text (any status). The old text goes to the audit log."""
-        title, content = title.strip(), content.strip()
-        if not title or not content:
-            raise ValueError("a memory needs a title and content")
-        with self._lock:
-            old = self.db.execute("SELECT title, content FROM memories WHERE id=?", (mid,)).fetchone()
-            if not old:
-                return False
-            self.db.execute("UPDATE memories SET title=?, content=?, updated=? WHERE id=?", (title, content, _now(), mid))
-            self.db.commit()
-        if self.audit:
-            self.audit.record("memory_edit", id=mid, by=by, old_title=old["title"], old_content=old["content"][:4000],
-                              title=title, content=content[:4000])
+    def edit(self, mid: int, title: str, content: str, by: str = "", seen: str | None = None) -> bool:
+        self._review(mid, by, seen, (title, content), approve=False)
         return True
 
     def pending(self, case_id: str = "", conversation_id: str = "") -> list[dict[str, Any]]:
@@ -197,30 +197,52 @@ class Memory:
         with self._lock:
             return [dict(r) for r in self.db.execute(sql + " ORDER BY id DESC", params).fetchall()]
 
-    def approve(self, mid: int, by: str = "", seen: str | None = None) -> list[int]:
-        """The analyst approves a memory. `seen`: its `updated` value when the analyst read it; an agent may have
-        rewritten it since, and text nobody read is never approved. Approved memories with the same kind and title are
-        retired, so two versions never stand side by side; returns their ids."""
-        with self._lock:
-            m = self.db.execute("SELECT kind, title, updated FROM memories WHERE id=?", (mid,)).fetchone()
+    def approve(self, mid: int, by: str = "", seen: str | None = None,
+                edit: tuple[str, str] | None = None) -> list[int]:
+        return self._review(mid, by, seen, edit, approve=True)
+
+    def _review(self, mid, by, seen, edit, approve) -> list[int]:
+        # Hold the SQLite writer lock from checking the displayed version through retiring its predecessors.
+        with self._lock, self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            m = self.db.execute("SELECT * FROM memories WHERE id=?", (mid,)).fetchone()
             if not m:
                 raise ValueError(f"no memory M{mid}")
-            # the condition is in the UPDATE too: another process (dashboard, command line) may write in between
-            n = self.db.execute("UPDATE memories SET status='approved', updated=? WHERE id=? AND updated=?",
-                                (_now(), mid, m["updated"] if seen is None else seen)).rowcount
-            old = [r["id"] for r in self.db.execute("SELECT id FROM memories WHERE kind=? AND lower(title)=lower(?) AND "
-                                                    "status='approved' AND id<>?", (m["kind"], m["title"], mid))] if n else []
-            self.db.executemany("UPDATE memories SET status='retired', updated=? WHERE id=?", [(_now(), i) for i in old])
-            self.db.commit()
-        if not n:
-            raise ValueError(f"M{mid} changed after you opened it, so it was not approved: read it again first")
-        if self.audit:
+            if seen is not None and seen != m["updated"]:
+                raise ValueError(f"M{mid} changed after you opened it, so it was not approved: read it again first")
+            title, content = m["title"], m["content"]
+            if edit:
+                title, content = (v.strip() for v in edit)
+                if not title or not content:
+                    raise ValueError("a memory needs a title and content")
+            self.db.execute("UPDATE memories SET title=?, content=?, status=?, updated=? WHERE id=?",
+                            (title, content, "approved" if approve else m["status"], _now(), mid))
+            old = []
+            if approve:
+                old = [r["id"] for r in self.db.execute("SELECT id FROM memories WHERE kind=? AND lower(title)=lower(?) "
+                                                        "AND status='approved' AND id<>?", (m["kind"], title, mid))]
+                self.db.executemany("UPDATE memories SET status='retired', updated=? WHERE id=?", [(_now(), i) for i in old])
+        if self.audit and edit:
+            self.audit.record("memory_edit", id=mid, by=by, old_title=m["title"], old_content=m["content"][:4000],
+                              title=title, content=content[:4000])
+        if self.audit and approve:
             self.audit.record("memory_status", id=mid, status="approved", by=by, **({"replaces": old} if old else {}))
         return old
 
-    def set_status(self, mid: int, status: str, by: str = "") -> bool:
+    def retire_verdict(self, finding_id: str, by: str) -> None:
+        with self._lock, self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            ids = self.db.execute("SELECT id FROM memories WHERE case_id=? AND finding_id=? AND status='approved'",
+                                  (self.case_id, finding_id)).fetchall()
+            self.db.executemany("UPDATE memories SET status='retired', updated=? WHERE id=?", [(_now(), r[0]) for r in ids])
+        if self.audit:
+            for r in ids:
+                self.audit.record("memory_status", id=r[0], status="retired", by=by)
+
+    def set_status(self, mid: int, status: str, by: str = "", seen: str | None = None) -> bool:
         with self._lock:
-            n = self.db.execute("UPDATE memories SET status=?, updated=? WHERE id=?", (status, _now(), mid)).rowcount
+            n = self.db.execute("UPDATE memories SET status=?, updated=? WHERE id=? AND (? IS NULL OR updated=?)",
+                                (status, _now(), mid, seen, seen)).rowcount
             self.db.commit()
         if self.audit and n:
             self.audit.record("memory_status", id=mid, status=status, by=by)

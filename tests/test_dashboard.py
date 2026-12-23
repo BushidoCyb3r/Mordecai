@@ -215,6 +215,9 @@ def test_verdict_memory_and_tools(tmp_path, monkeypatch):
         for stale in ({"updated": seen}, {}):  # text the analyst has not read is never approved
             r = c.post(f"/api/memory/{cand}", json={"action": "promote", **stale}, headers=H)
             assert r.status_code == 400 and "read it again" in r.json()["error"]
+        for action in [{"action": "edit", "title": "x", "content": "y", "approve": True}, {"action": "reject"}]:
+            assert c.post(f"/api/memory/{cand}", json={**action, "updated": seen}, headers=H).status_code == 400
+        assert dash.harness.memory.get(cand)["content"] == "rewritten after the page was opened"
         seen = next(m for m in c.get("/api/memory?status=candidate").json() if m["id"] == cand)["updated"]
         assert c.post(f"/api/memory/{cand}", json={"action": "promote", "updated": seen}, headers=H).json()["ok"]
         tools = c.get("/api/tools").json()
@@ -267,3 +270,16 @@ def test_stopping_with_a_page_open_is_quick_and_clean(tmp_path, monkeypatch, cap
     th.join(20)
     assert not th.is_alive() and not dash.subscribers
     assert "ERROR" not in capsys.readouterr().err  # where uvicorn logs
+
+def test_timed_out_dashboard_approval_is_not_learned(tmp_path, monkeypatch):
+    call = [("velociraptor__quarantine_host", {"client_id": "C.1111111111111111"})]
+    dash, app = make(tmp_path, monkeypatch, {"lead": [("Action summary: quarantine ws01.", call), ("Done.", [])]})
+    dash.cfg.orchestration["lead_tools"] = ["*"]
+    dash.approval_timeout_s = 0.01
+    with TestClient(app) as c:
+        login(c)
+        c.post("/api/message", json={"text": "contain ws01"}, headers=H)
+        wait_for(c, "run_end")
+        h = dash.harness
+        [timeout] = h.history.approvals(h.conversation["id"], ("timeout",))
+        assert not timeout["decided_by"] and not h.memory.list(kind="feedback")

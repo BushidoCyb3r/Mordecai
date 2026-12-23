@@ -422,7 +422,8 @@ are all installed (nmap, nuclei, nikto, testssl.sh, sslscan, enum4linux-ng, what
 - **`vuln_run` checks each command itself**, beyond the approval:
   - one allowlisted program, argv only (no shell);
   - every host in the arguments must be listed in `targets` and sit inside `scope.allowed_targets`
-    (hostnames: every address they resolve to). No scope, no scanning;
+    (a hostname the scope lists is in scope, and the approval shows its addresses; any other name is refused
+    without a DNS lookup, so give its address). No scope, no scanning;
   - no target ranges or target-list files;
   - exploit, brute-force, DoS and upload options are refused;
   - paths stay in the case folder (or read-only data such as wordlists);

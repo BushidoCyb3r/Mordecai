@@ -131,10 +131,26 @@ def test_an_interrupted_download_is_never_taken_for_the_evidence(monkeypatch, tm
     with pytest.raises(Exception, match="connection lost"):
         v.download_flow_uploads(CID, FID)
     flow = (tmp_path / "evidence" / "vault" / "velociraptor" / CID / FID)
-    assert [p.suffix for p in flow.rglob("*") if p.is_file()] == [".part"]
+    staging = flow.with_name(f".{FID}.partial")
+    assert not [p for p in flow.rglob("*") if p.is_file()]
+    assert [p.suffix for p in staging.iterdir()] == [".part"]
     out = json.loads(v.download_flow_uploads(CID, FID))["files"]  # the retry gets every file whole
     assert all(f["size_verified"] and "error" not in f for f in out)
-    assert not list(flow.rglob("*.part"))
+    assert not list(staging.iterdir())
+
+
+def test_download_preserves_a_real_part_file(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    monkeypatch.setitem(FILES, "/home/bob/notes.txt.part", b"also evidence")
+    v = mod(monkeypatch, tmp_path)
+    rows = v._vql("")
+    monkeypatch.setattr(v, "_vql", lambda *a, **kw: rows[::-1])
+    with ThreadPoolExecutor(2) as pool:
+        downloads = list(pool.map(lambda _: json.loads(v.download_flow_uploads(CID, FID))["files"], range(2)))
+    for files in downloads:
+        for item in files:
+            assert Path(item["local_path"]).read_bytes() == FILES[item["client_path"]]
+    assert sum(bool(f.get("already_in_vault")) for files in downloads for f in files) == len(rows)
 
 
 def test_a_short_download_or_stored_copy_is_reported(monkeypatch, tmp_path):

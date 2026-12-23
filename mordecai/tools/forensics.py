@@ -202,41 +202,55 @@ class Forensics:
         found: list[str] = []
         err = bytearray()
 
+        split = False
+
         async def read() -> None:
-            rest, eof = b"", False
+            nonlocal split
+            rest, eof, kept = b"", False, 0
             while not eof and len(found) <= limit:
-                batch, size = [rest], len(rest)
-                while size < BATCH:
+                data = bytearray(rest)
+                complete = False
+                while len(data) < BATCH or not complete and len(data) < 2 * BATCH:
                     if not (chunk := await proc.stdout.read(1 << 16)):
                         eof = True
                         break
-                    batch.append(chunk)
-                    size += len(chunk)
-                data = b"".join(batch)
-                cut = len(data) if eof else data.rfind(b"\n") + 1 or len(data)  # a line longer than a batch is split
+                    data.extend(chunk)
+                    complete = complete or b"\n" in chunk
+                split = split or not (complete or eof)
+                cut = len(data) if eof or not complete else data.rfind(b"\n") + 1
                 rest = data[cut:]
                 lines = data[:cut].decode("utf-8", "replace").removesuffix("\n").split("\n") if cut else []
                 if grep:  # the agent's pattern runs with a time limit (saferx): a backtracking one cannot hang the harness
                     lines = [lines[i] for i in await saferx.amatching(grep, lines)]
-                found.extend(lines[:limit + 1 - len(found)])
+                for line in lines[:limit + 1 - len(found)]:
+                    if kept + len(line) > MAX_CAPTURE:
+                        found.append(line[:MAX_CAPTURE - kept])
+                        raise OverflowError("matching output was cut at the capture limit")
+                    found.append(line)
+                    kept += len(line)
 
-        note = ""
+        note, finished = "", False
         errors = asyncio.create_task(_tail(proc.stderr, err))
         try:
             await asyncio.wait_for(read(), self.timeout)
             if len(found) > limit:
                 note = f"\n... more lines: only the first {limit} are shown. Narrow the search to see the rest"
             else:
-                await asyncio.wait_for(proc.wait(), 30)
-                await errors
+                await asyncio.wait_for(asyncio.gather(proc.wait(), errors), self.timeout)
+                finished = True
                 if proc.returncode:
                     note = f"\n[exit code {proc.returncode}]\n[stderr]\n" + err.decode("utf-8", "replace")
+        except OverflowError as e:
+            note = f"\n[OUTPUT CUT: {e}, only part of the input was searched]"
         except asyncio.TimeoutError:
             note = f"\nERROR: timed out after {self.timeout}s, so only part of the input was searched"
         finally:
             errors.cancel()
             await asyncio.gather(errors, return_exceptions=True)
-            await _end(proc)
+            if not finished:
+                await _end(proc)
+        if split:
+            note += f"\n[a line over {2 * BATCH:,} bytes was searched in pieces: a match across two pieces is not found]"
         return ("\n".join(found[:limit]) + note).lstrip("\n") or "(no matches in the whole input)"
 
     # ---- tools ----------------------------------------------------------------
@@ -803,8 +817,7 @@ async def collect(proc: Any, keep: int, timeout: float) -> tuple[bytes, bytes, i
 
 async def _end(proc: Any) -> None:
     """Kill a program and what it started, if it still runs, and read its pipes empty: until then it is not gone."""
-    if proc.returncode is None:
-        _kill_group(proc)
+    _kill_group(proc)  # children can still hold pipes after the group leader exited
     try:
         await asyncio.wait_for(asyncio.gather(*[_tail(s, bytearray()) for s in (proc.stdout, proc.stderr) if s], proc.wait()), 5)
     except asyncio.TimeoutError:

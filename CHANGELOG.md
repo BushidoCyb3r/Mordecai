@@ -7,11 +7,25 @@ page show the build that is running.
 ## [Unreleased]
 
 ### Fixed
+- Memory reviews check the version the analyst saw, including edits and bulk approvals. The command line asks
+  for confirmation before promotion. Verdict lessons stay linked to their findings after edits.
+- A conversation shares its approval gate across sessions and refuses concurrent runs. Switching cases rejects
+  writes from the previous case. Interrupted answers keep their earlier fragments,
+  also in the feed.
+- Report approval covers a specific draft and its contents. Final checks use the original verification date.
+- Scan approvals show resolved addresses. Changed addresses require fresh approval, and simultaneous scans keep
+  separate output files. Only names the scope lists are looked up before the approval. `curl` commands that reach a
+  host the URL does not name (`http:///host`, `http:/host`, `--resolve`, `--connect-to`) are refused, and so are targets
+  the check cannot read: `{a,b}`, `%41`, open ranges (`10.0.0.-`), a value stuck to a `curl` option (`-x10.0.0.9`).
+  `curl` no longer follows redirects (`-L`), which can lead out of the scope.
+- A conversation stays usable after a run whose end could not be saved, or whose process number another program has now.
+- Partial searches and oversized output are flagged. Concurrent downloads keep staging files separate from evidence.
+- Automatic case and memory context is redacted before it reaches a model, including during retrospectives.
 - `local_strings` with a filter searches the whole file. It searched only the first 5 MB of strings and dropped the
   notice that the output was cut.
 - `local_tshark` searches the whole capture: `max_packets` limits the matches shown, not the packets read.
 - An interrupted Velociraptor download is no longer taken for the complete file on the next try: a file gets its name
-  only when its size is right (`.part` until then). An incomplete copy already in the vault is reported.
+  only when its size is right (until then it stays in a hidden folder). An incomplete copy already in the vault is reported.
 - Filtered Velociraptor results say when only the first rows were searched.
 - Hashing large evidence no longer freezes the dashboard, and a program's huge output no longer fills the memory.
 - A vulnerability scan that times out keeps what it found until then.

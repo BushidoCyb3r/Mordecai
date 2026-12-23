@@ -42,8 +42,8 @@ _PATHLIKE = re.compile(r"^(?:[/~]|https?://|\$\{)")
 
 # Tool output can be 5 MB of text an attacker wrote, and redaction runs on the dashboard's event loop: every pattern here
 # must take time in proportion to the text. Private keys and JWTs are found by _pem_spans and _jwt_spans for that reason.
-_PEM_BEGIN = re.compile(r"-----BEGIN ([A-Z0-9 ]{0,40}?)PRIVATE KEY((?: BLOCK)?)-----")
-_PEM_END = re.compile(r"-----END ([A-Z0-9 ]{0,40}?)PRIVATE KEY((?: BLOCK)?)-----")
+_PEM_BEGIN = re.compile(r"-----BEGIN ([A-Z0-9 ]*?)PRIVATE KEY((?: BLOCK)?)-----")
+_PEM_END = re.compile(r"-----END ([A-Z0-9 ]*?)PRIVATE KEY((?: BLOCK)?)-----")
 _URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{1,20}://)([^/\s:@'\"<>]{1,128}):" + _NOT_PLACEHOLDER
                            + r"([^/\s@'\"<>]{1,256})@")
 _AUTH_HEADER = re.compile(r"(?i)\b((?:proxy-)?authorization[\"']?\s*[:=][\s\"']*)"

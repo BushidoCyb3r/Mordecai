@@ -10,6 +10,7 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
 from starlette.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -410,3 +411,60 @@ def test_restart_banner_in_the_browser(tmp_path, monkeypatch):
         assert "applies as the operation resumes" in chrome.js("document.querySelector('.approval .result').textContent")
         assert "Resumed the interrupted operation" in chrome.js("document.querySelector('.feed').textContent")
         screenshot(chrome, out / "restart_resumed.png")
+
+
+def test_only_a_run_whose_process_is_there_blocks_the_conversation(tmp_path, monkeypatch):
+    import subprocess
+    cfg = load_config(write_config(tmp_path))
+    monkeypatch.setattr(agent_mod, "make_backend", lambda profile: ScriptedBackend({}))
+    cli = subprocess.Popen(["sleep", "60"])
+
+    async def run():
+        h = agent_mod.Harness(cfg, "PID-1", interactive=False)
+        await h.start()
+        try:
+            conv, ops, clock = h._conv()["id"], h.history, time.time
+            # another process runs it, also after the clock jumps, and also when an older run has a later time
+            old = ops.op_create(conv, "investigation", "old", "", 1, clock() + 9999)
+            ops.op_update(old["id"], status="done")
+            live = ops.op_create(conv, "investigation", "live", "", cli.pid, clock())
+            for step in (0, 7200, -7200):
+                monkeypatch.setattr(time, "time", lambda: clock() + step)
+                with pytest.raises(ValueError, match="in progress"):
+                    h.op_begin("investigation", "second")
+            monkeypatch.setattr(time, "time", clock)
+            # the number is in use, by a program that started at another time: the run is gone
+            ops.db.execute("UPDATE operations SET pid_start=pid_start-1 WHERE id=?", (live["id"],))
+            h.op_begin("investigation", "new")
+            assert ops.op_get(live["id"])["status"] != "running"
+            # its end cannot be saved (a full disk): the next message, here or after reopening, still works
+            save = ops.op_update
+            monkeypatch.setattr(ops, "op_update", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+            with pytest.raises(OSError):
+                h.op_end("done")
+            monkeypatch.setattr(ops, "op_update", save)
+            h.op_begin("investigation", "next")
+            h.op_end("done")
+        finally:
+            await h.close()
+    try:
+        asyncio.run(run())
+    finally:
+        cli.kill()
+
+
+def test_a_run_that_cannot_be_saved_does_not_lock_the_dashboard(tmp_path, monkeypatch):
+    cfg = load_config(write_config(tmp_path))
+    dash, app = dashboard(cfg, monkeypatch, ScriptedBackend({"lead": [("First.", []), ("Second.", [])]}))
+    with TestClient(app) as c:
+        login(c)
+        agent_cls = type(dash.harness.lead)
+        save = agent_cls.save
+
+        def full(self):
+            raise OSError("disk full")
+        monkeypatch.setattr(agent_cls, "save", full)
+        assert c.post("/api/message", json={"text": "one"}, headers=H).status_code == 200
+        poll_until(c, lambda st: not st["running"])
+        monkeypatch.setattr(agent_cls, "save", save)
+        assert c.post("/api/message", json={"text": "two"}, headers=H).status_code == 200

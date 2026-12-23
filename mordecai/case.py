@@ -18,7 +18,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from . import handoff, huntplans
 from .audit import fcntl
@@ -71,7 +71,16 @@ class Case:
 
     def _reload(self) -> None:
         if (now := self._stamp()) and now != self._seen:
-            self._data = {"statements": [], **json.loads(self.path.read_text())}
+            data = json.loads(self.path.read_text())
+            if not isinstance(data, dict):
+                raise ValueError(f"invalid case file for {self.id}")
+            data.setdefault("statements", [])
+            if (data.get("id") != self.id
+                    or not all(isinstance(data.get(k), str) for k in ("opened", "status"))
+                    or not all(isinstance(data.get(k), list) and all(isinstance(r, dict) for r in data[k])
+                               for k in ("notes", "iocs", "timeline", "findings", "evidence", "statements"))):
+                raise ValueError(f"invalid case file for {self.id}")
+            self._data = data
             self._seen = now
 
     @property
@@ -98,8 +107,12 @@ class Case:
     def change(self) -> Iterator[dict[str, Any]]:
         """Every change to the case goes through here: the current data, saved when the block ends."""
         with self._locked():
-            yield self._data
-            self._save()
+            try:
+                yield self._data
+                self._save()
+            except BaseException:
+                self._seen = None  # discard unsaved edits on the next read
+                raise
 
     def _save(self) -> None:
         tmp = self.path.with_suffix(".tmp")
@@ -133,6 +146,8 @@ class Case:
 
     def add_timeline_event(self, timestamp: str, description: str, host: str = "", source: str = "",
                            attack_technique: str = "") -> str:
+        if not isinstance(timestamp, str):
+            raise ValueError("timestamp must be text")
         with self.change() as d:
             eid = self._add(d, "timeline", {"event_time": timestamp, "host": host, "description": description,
                                             "source": source, "attack_technique": attack_technique})
@@ -206,11 +221,14 @@ class Case:
         with self._lock:
             return next((dict(r) for r in self.data.get(key, []) if r.get("id") == want), None) if key else None
 
-    def set_verdict(self, finding_id: str, verdict: str, note: str = "") -> bool:
+    def set_verdict(self, finding_id: str, verdict: str, note: str = "",
+                    on_change: Callable[[dict[str, Any]], None] | None = None) -> bool:
         with self.change() as d:
             for f in d["findings"]:
                 if f["id"] == finding_id:
                     f["verdict"], f["verdict_note"] = verdict, note
+                    if on_change:
+                        on_change(f)
                     return True
         return False
 

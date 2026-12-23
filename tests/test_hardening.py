@@ -55,7 +55,8 @@ def test_scope_resolution(tmp_path):
     d = run("velociraptor__collect_artifact", "C.2222222222222222")  # protected DC escalates even a notify-tier call
     assert d.allowed and len(asked) == n + 1 and "PROTECTED ASSET" in asked[-1]
     # read-only tools are never blocked by scope (querying about anything is fine)
-    d = run("velociraptor__client_info", "C.9999999999999999")
+    d = asyncio.run(g.authorize("velociraptor__client_info", {"client_id": "C.9999999999999999"}, "brief", "a",
+                                {"read_only_hint": True}, "velociraptor"))
     assert d.allowed and d.tier == "auto"
 
 
@@ -579,6 +580,13 @@ def test_a_range_holding_a_protected_asset_escalates(tmp_path):
     assert not hit("10.0.2.0/24") and not hit("10.0.1.6") and not hit("ws01")
     d = asyncio.run(g.authorize("vuln_run", {"tool": "nmap", "targets": ["10.0.1.0/24"]}, "", "vuln_assessor"))
     assert d.allowed and "PROTECTED ASSET ['10.0.1.0/24']" in asked[-1]
+    asked.clear()
+    d = asyncio.run(g.authorize("velociraptor__cancel_flow", {"host": "10.0.1.0/24"}, "", "a"))
+    assert d.tier == "approve" and "PROTECTED ASSET" in asked[-1]
+    g.protected_assets = ["dc.lab"]
+    assert hit("dc.lab.") and hit("DC.lab") and not hit("dc.lab.other")
+    g.protected_assets = ["dc.lab."]
+    assert hit("dc.lab.") and hit("dc.lab")
     g.protected_assets = ["dc01*"]  # by name: it may have any address, so every range is marked
     assert hit("10.0.2.0/24") == ["10.0.2.0/24 (may hold dc01*)"] and hit("dc01") and not hit("10.0.2.4") and not hit("10.0.2.4/32")
     # the authorized scope still needs all of a range inside it
@@ -654,3 +662,9 @@ def test_a_target_that_cannot_be_looked_up_needs_approval(tmp_path, monkeypatch)
     g.allowed_targets = []
     d = asyncio.run(g.authorize("velociraptor__collect_artifact", {"client_id": cid}, "", "a"))
     assert d.allowed and "may be protected" in asked[-1]
+    from mordecai.policy import Rule
+    for tier in ("notify", "auto"):
+        g.rules.insert(0, Rule("velociraptor__cancel_flow", tier))
+        asked.clear()
+        d = asyncio.run(g.authorize("velociraptor__cancel_flow", {"client_id": cid}, "", "a"))
+        assert d.tier == "approve" and "may be protected" in asked[-1]
