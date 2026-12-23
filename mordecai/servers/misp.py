@@ -20,7 +20,7 @@ import httpx
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
-from .common import ACTION, READ, dumps, env, tls_context, tls_verify, tool_factory
+from .common import ACTION, READ, batch, dumps, env, tls_context, tls_verify, tool_factory
 
 mcp = MCPServer("misp", instructions="MISP threat intel: IOC lookups, events, warninglists (known-benign), sightings.")
 tool = tool_factory(mcp)
@@ -123,7 +123,7 @@ def search_ioc(values: list[str], to_ids_only: bool = False, limit_per_value: in
     hold each value (blocklists, Tor exit nodes... with how old each cache is); and warninglist hits (known-benign).
     Use to enrich every IOC you find. A hit is context, not proof (to_ids false = seen in a report, not a detection);
     no hit is not proof of benign."""
-    vals = [str(v).strip() for v in values[:50] if str(v).strip()]
+    vals = [str(v).strip() for v in batch(values, 50) if str(v).strip()]
     out: dict[str, Any] = {}
     errors: dict[str, str] = {}  # a part MISP could not answer: its hits are unknown (null), not "none"
     for v in vals:
@@ -165,7 +165,7 @@ def search_ioc(values: list[str], to_ids_only: bool = False, limit_per_value: in
 def warninglist_check(values: list[str]) -> str:
     """Check values against MISP warninglists (known-benign: public DNS resolvers, CDNs, cloud ranges, top domains...).
     A hit is strong false-positive evidence - check before escalating or blocking an indicator."""
-    out: dict[str, Any] = {"hits": _warninglist_hits([str(v).strip() for v in values[:100]]),
+    out: dict[str, Any] = {"hits": _warninglist_hits([str(v).strip() for v in batch(values, 100)]),
                            "enabled_warninglists": _enabled_warninglists()}
     if not out["enabled_warninglists"]:
         out["note"] = NO_WARNINGLISTS
@@ -271,7 +271,7 @@ def create_event(info: str, attributes: list[dict[str, Any]], threat_level: str 
              "published": False,
              "Attribute": [{"type": a["type"], "value": a["value"], "category": a.get("category", "Network activity"),
                             "to_ids": bool(a.get("to_ids", True)), "comment": str(a.get("comment", ""))[:500],
-                            "distribution": 5} for a in attributes[:500]],
+                            "distribution": 5} for a in batch(attributes, 500)],
              "Tag": [{"name": t} for t in (tags or [])]}
     res = _req("POST", "/events/add", {"Event": event})
     ev = res.get("Event", res)

@@ -16,7 +16,7 @@ from typing import Any
 from . import NAME, __version__
 from .audit import install_key, verify
 from .config import load_config
-from .policy import policy_drift_note
+from .policy import policy_drift_note, terminal_safe
 
 C = {"dim": "\033[2m", "b": "\033[1m", "r": "\033[31m", "g": "\033[32m", "y": "\033[33m", "c": "\033[36m", "m": "\033[35m", "x": "\033[0m"}
 if not sys.stdout.isatty() or os.environ.get("NO_COLOR"):
@@ -135,6 +135,7 @@ def _end_live() -> None:
 
 
 def event_printer(kind: str, d: dict[str, Any]) -> None:
+    d = terminal_safe(d)
     lead = (d.get("agent_id") or d.get("agent")) == "lead"
     if kind == "delta":
         if not (STREAM and lead):
@@ -165,6 +166,7 @@ def event_printer(kind: str, d: dict[str, Any]) -> None:
 
 def say(answer: str) -> None:
     """Print an agent's final answer unless it was just streamed to the terminal."""
+    answer = terminal_safe(answer)
     streamed, _live["final"] = _live["final"], None
     if answer != streamed:
         print(f"\n{answer}", flush=True)
@@ -254,7 +256,7 @@ def _print_conversation(h, tail: int = 12) -> None:
              or (e["kind"] == "text" and e["data"].get("agent") == "lead" and e["data"].get("final"))
              or e["kind"] == "subagent_report"][-tail:]
     for e in shown:
-        d = e["data"]
+        d = terminal_safe(e["data"])
         if e["kind"] == "analyst_message":
             print(f"{C['dim']}  analyst> {(d.get('text') or d.get('playbook') or '')[:200]}{C['x']}")
         elif e["kind"] == "subagent_report":
@@ -379,6 +381,14 @@ async def chat(h) -> None:
             print(f"{C['r']}error: {type(e).__name__}: {e}{C['x']}")
 
 
+def _approve_memory(mem, m: dict[str, Any], by: str) -> str:
+    try:
+        old = mem.approve(m["id"], by, m["updated"])
+    except ValueError as e:
+        return f"{C['r']}{e}{C['x']}"
+    return "approved" + (f"; it replaces {', '.join(f'M{i}' for i in old)}" if old else "")
+
+
 def cmd_memory(args) -> None:
     from .audit import AuditLog
     from .memory import Memory
@@ -389,25 +399,33 @@ def cmd_memory(args) -> None:
     if args.action == "stats":
         print(json.dumps(mem.stats(), indent=1))
     elif args.action == "list":
-        for m in mem.list(args.status, args.kind):
+        for m in terminal_safe(mem.list(args.status, args.kind)):
             print(f"M{m['id']:<5} {m['status']:9s} {m['kind']:14s} +{m['helpful']}/-{m['unhelpful']} {m['title']}")
     elif args.action == "search":
-        for m in mem.search(" ".join(args.rest), include_candidates=True):
+        for m in terminal_safe(mem.search(" ".join(args.rest), include_candidates=True)):
             print(f"M{m['id']} [{m['status']}] ({m['kind']}) {m['title']}\n   {m['content'][:300]}")
     elif args.action in ("promote", "reject", "retire"):
         status = {"promote": "approved", "reject": "rejected", "retire": "retired"}[args.action]
         for i in args.rest:
-            print(f"M{i}: {'ok' if mem.set_status(int(i.lstrip('Mm')), status, cfg.operator) else 'not found'}")
+            mid = int(i.lstrip("Mm"))
+            if args.action != "promote":
+                print(f"M{mid}: {'ok' if mem.set_status(mid, status, cfg.operator) else 'not found'}")
+            elif m := terminal_safe(mem.get(mid)):  # show what is approved: `memory list` shows only titles
+                print(f"M{mid} ({m['kind']}) {m['title']}\n  {m['content']}\n  " + _approve_memory(mem, m, cfg.operator))
+            else:
+                print(f"M{mid}: not found")
     elif args.action == "review":
-        cands = mem.list("candidate")
+        cands = terminal_safe(mem.list("candidate"))
         print(f"{len(cands)} candidate memories. [p]romote / [r]eject / [s]kip / [q]uit")
         for m in cands:
             print(f"\nM{m['id']} ({m['kind']}) from case {m['case_id']} by {m['source']}\n  {C['b']}{m['title']}{C['x']}\n  {m['content']}")
             a = input("  > ").strip().lower()
             if a == "q":
                 break
-            if a in ("p", "r"):
-                mem.set_status(m["id"], "approved" if a == "p" else "rejected", cfg.operator)
+            if a == "p":
+                print("  " + _approve_memory(mem, m, cfg.operator))
+            elif a == "r":
+                mem.set_status(m["id"], "rejected", cfg.operator)
 
 
 def cmd_history(args) -> None:
@@ -428,7 +446,7 @@ def cmd_history(args) -> None:
             raise SystemExit("no such conversation")
         print(f"{c['id']}  case {c['case_id']}  {c['title']!r}  created {c['created'][:16]}")
         for e in store.events(c["id"]):
-            d = e["data"]
+            d = terminal_safe(e["data"])
             if e["kind"] == "analyst_message":
                 print(f"\n{C['b']}analyst>{C['x']} {d.get('text') or ('playbook ' + d.get('playbook', ''))}")
             elif e["kind"] == "text" and d.get("agent") == "lead" and d.get("final"):
@@ -496,7 +514,7 @@ def cmd_tools(args) -> None:
         for p in cat.proposals():
             print(f"{p['name']:24s} proposal #{p['n']} waiting for review (mordecai tools review)")
     elif a == "review":
-        for p in cat.proposals():
+        for p in terminal_safe(cat.proposals()):
             spec = p["spec"]
             print(f"\n=== {p['name']} #{p['n']} ({p['kind']}) proposed by {p['proposed_by']} {p['created']}")
             print(f"provenance: {p['provenance']}\nnotes: {p['notes']}\n--- spec ---\n{p['spec_yaml']}")
@@ -555,11 +573,11 @@ def cmd_skills(args) -> None:
         for v in store.versions(s["name"]):
             print(f"  v{v['version']} #{v['id']} {v['status']:10s} {v['source']}:{v['author']} {v['created'][:16]} {v['change_note']}")
     elif a == "review":
-        rows = store.pending()
+        rows = terminal_safe(store.pending())
         print(f"{len(rows)} proposal(s). [a]pprove / [r]eject / [s]kip / [q]uit")
         for v in rows:
             print(f"\n{C['b']}#{v['id']} {v['name']} v{v['version']}{C['x']} ({v['expert']}) by {v['author']} from case {v['case_id']}")
-            print(f"change: {v['change_note']}\n{store.diff(v['id'])}")
+            print(f"change: {v['change_note']}\n{terminal_safe(store.diff(v['id']))}")
             ans = input("  > ").strip().lower()
             if ans == "q":
                 break

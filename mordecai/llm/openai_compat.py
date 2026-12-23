@@ -27,9 +27,10 @@ _RETRY_ERRORS = (httpx.ConnectError, httpx.ReadTimeout, httpx.RemoteProtocolErro
 
 
 def retry_wait(r: httpx.Response, delay: float) -> float:
-    """Seconds to wait before the next try: the server's Retry-After, or `delay` when it sent none or a date."""
+    """Seconds to wait before the next try: the server's Retry-After (a minute at most, or a wrong value would hang the
+    run), or `delay` when it sent none or a date."""
     try:
-        return float(r.headers["retry-after"])
+        return max(0.0, min(float(r.headers["retry-after"]), 60.0))
     except (KeyError, ValueError):
         return delay
 

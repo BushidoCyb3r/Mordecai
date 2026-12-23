@@ -99,6 +99,7 @@ class Dashboard:
         self.test_task: asyncio.Task | None = None  # a model's prompt-injection test (Settings), apart from any run
         self.test: dict[str, Any] = {}  # {"model", "rows"} of that test
         self.last_ok = False  # the last stage of the run completed (an automatic review may follow it)
+        self.switching = False  # moving to another case: the open one is closing, so nothing may start or change on it
         self.shutting_down = False  # the dashboard is stopping: a running operation is interrupted, not stopped
         self.interrupted: dict[str, Any] | None = None  # the open conversation's operation cut off by a restart
         self.harness = harness or Harness(cfg, case_id, model, posture, interactive=True, on_event=self.emit)
@@ -244,6 +245,8 @@ class Dashboard:
                 fut.set_result(None)
             except Exception as e:  # reported to the analyst who asked
                 fut.set_exception(e)
+            finally:
+                self.switching = False
 
     async def _ask_owner(self, cmd: str, arg: Any = None) -> None:
         fut = asyncio.get_running_loop().create_future()
@@ -259,6 +262,7 @@ class Dashboard:
         if self.running():
             raise ValueError("an operation is running - stop it first")
         if case_id != self.harness.case.id:
+            self.switching = True  # cleared by own_harness when the switch ends, whatever its outcome
             await self._ask_owner("switch", (case_id, user))
 
     async def _switch_case(self, case_id: str, user: str) -> None:
@@ -422,7 +426,7 @@ class Dashboard:
     def start_run(self, label: str, coro_factory, kind: str = "investigation", playbook: str = "") -> bool:
         """Run an operation in the background. kind: investigation | retro | resume (the harness records a resume itself).
         Starting anything else ends an interrupted operation in this conversation."""
-        if self.running():
+        if self.running() or self.switching:
             return False
         h = self.harness
         if kind != "resume":
@@ -744,6 +748,8 @@ def create_app(dash: Dashboard) -> Starlette:
                 return JSONResponse({"error": "unauthorized - sign in again"}, 401)
             if write and request.headers.get("x-ca-request") != "1":
                 return JSONResponse({"error": "missing X-CA-Request header"}, 403)
+            if write and dash.switching and handler not in (api_logout, activity):
+                return JSONResponse({"error": "the dashboard is opening another case - try again in a moment"}, 409)
             try:
                 return await handler(request)
             except (ValueError, KeyError) as e:
@@ -1027,17 +1033,20 @@ def create_app(dash: Dashboard) -> Starlette:
     async def memory_action(request: Request) -> Response:
         d = await body(request)
         mid, action = int(request.path_params["mid"]), str(d["action"])
-        mem = dash.harness.memory
+        mem, replaced = dash.harness.memory, []
         if action == "edit":  # the analyst's correction; "approve": true also approves it in the same step
             ok = mem.edit(mid, str(d.get("title", "")), str(d.get("content", "")), user_of(request))
             status = "approved" if ok and d.get("approve") else ""
             if status:
-                mem.set_status(mid, status, user_of(request))
+                replaced = mem.approve(mid, user_of(request))
+        elif action == "promote":
+            ok, status = True, "approved"
+            replaced = mem.approve(mid, user_of(request), str(d.get("updated", "")))
         else:
-            status = {"promote": "approved", "reject": "rejected", "retire": "retired"}[action]
+            status = {"reject": "rejected", "retire": "retired"}[action]
             ok = mem.set_status(mid, status, user_of(request))
         dash.emit("memory_updated", {"id": mid, "status": status or "edited"})
-        return JSONResponse({"ok": ok})
+        return JSONResponse({"ok": ok, "replaced": replaced})
 
     async def learning(request: Request) -> Response:
         """The review queue: memory candidates and skill changes, from this conversation, this case or anywhere."""
@@ -1059,20 +1068,27 @@ def create_app(dash: Dashboard) -> Starlette:
                              "counts": dash.learning_counts()})
 
     async def approve_recommended(request: Request) -> Response:
-        """Approve, in one step, what this conversation's retrospective recommended (still waiting only)."""
+        """Approve, in one step, what this conversation's retrospective recommended (still waiting only). `seen`: each
+        memory's `updated` value as the page showed it; one that changed since is left waiting."""
+        seen = (await body(request)).get("seen") or {}
         h, user = dash.harness, user_of(request)
         rec = h.learning_recommendation()
         if not rec or not (rec["approve_memories"] or rec["approve_skill_versions"]):
             raise ValueError("there is no recommendation waiting in this conversation")
+        approved, changed = [], []
         for mid in rec["approve_memories"]:
-            h.memory.set_status(mid, "approved", user)
+            try:
+                h.memory.approve(mid, user, str(seen.get(str(mid), "")))
+                approved.append(mid)
+            except ValueError:
+                changed.append(mid)
         for vid in rec["approve_skill_versions"]:
             h.skills.approve(vid, user, "recommended by the retrospective")
-        h.audit.record("learning_recommendation_approved", by=user, memories=rec["approve_memories"],
+        h.audit.record("learning_recommendation_approved", by=user, memories=approved,
                        skill_versions=rec["approve_skill_versions"])
         dash.emit("memory_updated", {"recommended": True})
         dash.emit("skills_updated", {"recommended": True})
-        return JSONResponse({"ok": True, "memories": len(rec["approve_memories"]), "skills": len(rec["approve_skill_versions"])})
+        return JSONResponse({"ok": True, "memories": len(approved), "changed": changed, "skills": len(rec["approve_skill_versions"])})
 
     async def onboarded(request: Request) -> Response:
         cat = dash.harness.onboarding.catalog

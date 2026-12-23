@@ -402,8 +402,23 @@ class PolicyGate:
         return Decision("approve", False, f"analyst DENIED: {note or 'no reason given'}", why, by=by)
 
 
+_ESCAPES = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def terminal_safe(v: Any) -> Any:
+    """Text from agents and the data they read, without control characters (also inside lists and dicts): an escape
+    sequence in a log line could otherwise clear the screen, hide text or fill the clipboard of the analyst's terminal."""
+    if isinstance(v, str):
+        return _ESCAPES.sub("", v)
+    if isinstance(v, dict):
+        return {k: terminal_safe(x) for k, x in v.items()}
+    return [terminal_safe(x) for x in v] if isinstance(v, (list, tuple)) else v
+
+
 # ---- approvers --------------------------------------------------------------
 async def cli_approver(tool: str, arguments: dict[str, Any], rationale: str, why: str) -> tuple[bool, str]:
+    tool, rationale, why = terminal_safe((tool, rationale, why))  # json.dumps escapes what the arguments hold
+
     def ask() -> tuple[bool, str]:
         bar = "=" * 78
         print(f"\n{bar}\n  APPROVAL REQUIRED  {why}\n{bar}")

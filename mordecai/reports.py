@@ -147,11 +147,20 @@ def supported(kind: str, value: str, text: str, low: str, now: datetime | None =
 
 
 def _now_supports(kind: str, value: str, now: datetime) -> bool:
-    """[NOW] supports the report's own date and time (today, UTC; yesterday and tomorrow for time zones)."""
+    """[NOW] supports the report's own date (today, UTC; yesterday and tomorrow for time zones) and a clock time within
+    an hour of it: any other time is an event's and needs that event's source."""
     days = {(now + timedelta(days=d)).date() for d in (-1, 0, 1)}
     if kind == "time":
-        return True
-    if kind in ("date", "datetime"):
+        h, m = map(int, re.match(r"(\d{1,2}):(\d{2})", value).groups())
+        off = abs(h * 60 + m - now.hour * 60 - now.minute)
+        return h < 24 and m < 60 and min(off, 1440 - off) <= 60
+    if kind == "datetime":
+        try:
+            t = datetime.fromisoformat(value)
+        except ValueError:
+            return False
+        return abs((t if t.tzinfo else t.replace(tzinfo=timezone.utc)) - now) <= timedelta(hours=1)
+    if kind == "date":
         iso = value[:10] if re.match(r"\d{4}-\d{2}-\d{2}", value) else _iso_date(value)
         return any(iso == d.isoformat() for d in days)
     if kind == "number":
@@ -547,7 +556,7 @@ def tools(data: Callable[[], CaseData], folder: Callable[[], Path], examples_dir
           template_for: Callable[[str], str], on_saved: Callable[[Path, str], None] | None = None) -> list[Tool]:
     S, I = {"type": "string"}, {"type": "integer"}
 
-    def check(content: str, report_type: str) -> tuple[list[Issue], set[str], CaseData, dict[str, Source]]:
+    def check(content: str, report_type: str, now: datetime | None = None) -> tuple[list[Issue], set[str], CaseData, dict[str, Source]]:
         md = data()
         srcs = md.all()
         ex = []
@@ -559,7 +568,7 @@ def tools(data: Callable[[], CaseData], folder: Callable[[], Path], examples_dir
                     except (ValueError, KeyError, zipfile.BadZipFile, ET.ParseError):
                         pass
         findings = {f["id"].upper(): f for f in md.case.data.get("findings", [])}
-        issues, cited = verify(content, srcs, ex, template_for(report_type), md.now(), findings)
+        issues, cited = verify(content, srcs, ex, template_for(report_type), now or md.now(), findings)
         return issues, cited, md, srcs
 
     def report_examples(report_type: str = "") -> str:
@@ -657,7 +666,16 @@ def tools(data: Callable[[], CaseData], folder: Callable[[], Path], examples_dir
         if not src:
             return f"No draft named '{name}'." + "\n" + report_list()
         text = src.read_text(encoding="utf-8", errors="replace")
-        issues, *_ = check(text.split(GENERATED)[0], "")
+        body, _, tail = text.partition(GENERATED)
+        # [NOW] in a draft is the time it was written (its own Verification section says when), or now if edited since
+        written = re.search(r"^Checked (\S+)Z against", tail, re.M)
+        for when in ([datetime.fromisoformat(written.group(1) + "+00:00")] if written else []) + [None]:
+            issues, *_ = check(body, "", when)
+            if not any(i.blocking for i in issues):
+                break
+        else:
+            return (f"NOT FINAL: {src.name} still has problems. Fix them in a new draft (report_save), or ask the analyst "
+                    "to correct their edits.\n" + render_issues(issues))
         slug = re.sub(r"_v\d+$", "", src.stem[len(PREFIX):])
         path = huntplans.write_versioned(folder(), f"report_{slug}_final.md", text)
         if on_saved:

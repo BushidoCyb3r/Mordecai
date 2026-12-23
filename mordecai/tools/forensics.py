@@ -328,7 +328,7 @@ class Forensics:
                     return (f"ERROR: this yara (older than 4.2) follows symlinks, and {out} leads outside the evidence "
                             "roots. Scan files one at a time, or install YARA 4.2 or newer.")
             results = []
-            for rf in files[:500]:
+            for rf in files:
                 argv = [exe, "-w", "-s", *walk, str(rf), str(t)]
                 res = await self._run(argv)
                 if res.strip() and res.strip() != "(no output)":
@@ -620,7 +620,7 @@ class Forensics:
         img = self.jail.check(image)
         if action not in ("summary", "processes", "netstat", "findevil", "timeline", "list", "read"):
             return "ERROR: action must be summary|processes|netstat|findevil|timeline|list|read"
-        req = {"image": str(img), "action": action, "path": path or "/", "length": length, "max_chars": 60000,
+        req = {"image": str(img), "action": action, "path": path or "/", "length": length, "max_chars": 2_000_000,
                "forensic_timeout_s": timeout_s}
         if action == "timeline":
             req["outdir"] = str(self._outdir("memprocfs_timeline"))

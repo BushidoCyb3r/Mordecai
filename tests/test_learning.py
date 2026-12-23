@@ -346,8 +346,11 @@ def test_review_recommends_and_the_analyst_approves_in_one_step(tmp_path, monkey
         q = c.get("/api/learning?scope=conversation").json()
         assert q["recommended"]["approve_memories"] == [1] and q["recommended"]["reject_memories"] == [2]  # 999 ignored
         assert "matches the proxy logs" in q["recommended"]["reasons"]
-        r = c.post("/api/learning/approve-recommended", json={}, headers=H).json()
-        assert r == {"ok": True, "memories": 1, "skills": 0}
+        r = c.post("/api/learning/approve-recommended", json={"seen": {"1": "an older time"}}, headers=H).json()
+        assert r == {"ok": True, "memories": 0, "changed": [1], "skills": 0}  # rewritten since the page was opened
+        seen = {str(m["id"]): m["updated"] for m in q["memories"]}
+        r = c.post("/api/learning/approve-recommended", json={"seen": seen}, headers=H).json()
+        assert r == {"ok": True, "memories": 1, "changed": [], "skills": 0}
         mems = {m["id"]: m["status"] for m in c.get("/api/memory").json()}
         assert mems[1] == "approved" and mems[2] == "candidate"  # the rejection stays the analyst's call
         assert c.get("/api/learning?scope=conversation").json()["recommended"]["approve_memories"] == []

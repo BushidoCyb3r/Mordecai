@@ -32,7 +32,9 @@ def main() -> None:
         return vfs.read(path, length, offset)
 
     def text(path: str, limit: int) -> str:
-        return read(path, limit).decode("utf-8", "replace")
+        data = read(path, limit + 1)
+        cut = f"\n[cut at {limit} bytes: the file has more]" if len(data) > limit else ""
+        return data[:limit].decode("utf-8", "replace") + cut
 
     if forensic:  # wait for MemProcFS forensic analysis to complete
         deadline = time.time() + int(req.get("forensic_timeout_s", 3600))

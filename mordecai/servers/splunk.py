@@ -18,7 +18,7 @@ import re
 import httpx
 from mcp.server.mcpserver import MCPServer
 
-from .common import READ, dumps, env, tls_context, tls_verify, tool_factory
+from .common import READ, batch, dumps, env, tls_context, tls_verify, tool_factory
 
 mcp = MCPServer("splunk", instructions="Read-only Splunk searches for security operations (SPL).")
 tool = tool_factory(mcp)
@@ -158,7 +158,7 @@ def ioc_sweep(values: list[str], index: str = "*", earliest: str = "-30d", lates
     """Sweep IOCs across indexes; per IOC: hit count, first/last seen, indexes, sourcetypes, hosts."""
     out = {}
     index = _index(index)
-    for v in values[:50]:
+    for v in batch(values, 50):
         v = v.replace('"', "")
         if re.fullmatch(r"[\w.\-:@]+", v):
             spl = (f"| tstats count min(_time) as first max(_time) as last values(sourcetype) as sourcetypes "
