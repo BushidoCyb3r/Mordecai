@@ -6,6 +6,15 @@ page show the build that is running.
 
 ## [Unreleased]
 
+### Changed
+- Plans and reports have four buttons: **Open**, **View**, **.docx** and copy path. A file name in a reply opens the
+  viewer.
+
+### Removed
+- The menu next to **Open**, the separate **Download** button, and the `dashboard.editors.links` and
+  `dashboard.editors.vscode_remote` settings. **Open** already downloads the file when your browser is not on the
+  dashboard's host.
+
 ## [0.5.1] - 2026-12-22
 
 ### Added

@@ -562,7 +562,7 @@ table.list tbody tr:hover td { background: var(--hover); }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 
-/* hunt plans: saved-file cards, open-in-editor split button, file links in agent text */
+/* hunt plans: saved-file cards, file links in agent text */
 .cards .file-card { grid-column: 1 / -1; }
 .file-card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
 .file-card.in-panel { margin-bottom: 10px; }
@@ -571,9 +571,6 @@ table.list tbody tr:hover td { background: var(--hover); }
 .file-card .kind { font-size: 12px; font-weight: 600; color: var(--text-2); white-space: nowrap; }
 .file-card .name { font-size: 12px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .file-card .title { font-weight: 500; }
-.split { display: inline-flex; }
-.split > .btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
-.split > .split-caret { border-top-left-radius: 0; border-bottom-left-radius: 0; padding: 0 6px; margin-left: 1px; }
 .file-ref { display: inline-flex; align-items: center; gap: 3px; padding: 0 5px; border-radius: 5px; background: var(--elev); font-family: var(--mono, ui-monospace, monospace); font-size: .92em; color: var(--text); text-decoration: underline; text-decoration-color: var(--text-3); text-underline-offset: 2px; cursor: pointer; word-break: break-all; }
 .file-ref:hover, .file-ref:focus-visible { text-decoration-color: currentColor; }
 .plans-why { margin: 0 2px 10px; }

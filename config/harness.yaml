@@ -170,16 +170,12 @@ dashboard:
     tls_cert: secrets/tls/dashboard.crt   # self-signed for every address of this host; made by start.sh, renewed
     tls_key: secrets/tls/dashboard.key    #   before expiry or when the host's addresses change
     run_dir: ../run          # pid, log and the current token (mode 700, git-ignored)
-  # Opening hunt plans (and hunt results / Navigator layers) from the dashboard in an editor.
+  # Opening hunt plans, reports and Navigator layers from the dashboard.
   editors:
-    # A browser on the dashboard's own host gets "Open in <editor>": the server launches VS Code, Obsidian, the
-    # desktop's default text editor or another installed editor on the host's screen. Audited. Set false if the
-    # dashboard sits behind a reverse proxy on this host (every viewer would look local).
+    # For a browser on the dashboard's own host, "Open" has the desktop ask which app to use. Audited. For any other
+    # browser it downloads the file. Set false if the dashboard sits behind a reverse proxy on this host (every
+    # viewer would look local).
     open_on_host: true
-    # Browsers elsewhere get links that open the file on the viewer's own computer (same path needed, or Remote-SSH).
-    links: [vscode, obsidian]
-    # VS Code Remote-SSH target, e.g. "ssh-remote+soc-box": VS Code links then open the file on this host over SSH.
-    vscode_remote: ""
 
 # ---------------------------------------------------------------------------
 # Learning memory
