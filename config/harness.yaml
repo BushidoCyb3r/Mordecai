@@ -14,7 +14,7 @@ harness:
 
 # ---------------------------------------------------------------------------
 # Model profiles: the choices in the dashboard's model picker and for --model. They live in their own file,
-# models.yaml (shipped with gateway, Claude, ChatGPT and local profiles, plus a template for your own local model),
+# models.yaml (shipped with gateway, Claude, ChatGPT, Gemini and local profiles, plus a template for your own local model),
 # merged with models.local.yaml (git-ignored) for site-specific profiles. Paths are relative to this file.
 # (A `models:` section here still works and is merged first.)
 # ---------------------------------------------------------------------------

@@ -7,6 +7,7 @@ import asyncio
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -325,3 +326,14 @@ def test_case_get_reports_unknown_ids(harness):
     assert "IOC-0001 (IOC)" in out and "Not found: IOC-0002, SA-001.1" in out
     assert h._case_get([]).startswith("ERROR")
     assert json.loads(json.dumps(h.case.record("ioc-0001")))["value"] == "203.0.113.7"
+
+
+def test_shortening_a_report_drops_only_the_thinking_after_it():
+    """Claude refuses thinking blocks whose earlier history changed (HTTP 400 since Opus and Sonnet 5.6)."""
+    full = '<tool_output tool="subagent_report">\n# Report from SA-001 (report SA-001.1) - Triage\n...'
+    h = SimpleNamespace(report_full_calls=2, _short_report=lambda ref: "short" if ref == "SA-001.1" else None)
+    msgs = [{"role": "assistant", "content": "a", "_native": [1]},
+            {"role": "tool", "name": "subagent_spawn", "content": full},
+            {"role": "assistant", "content": "b", "_native": [2]}, {"role": "assistant", "content": "c", "_native": [3]}]
+    agent_mod.Harness._shrink_reports(h, SimpleNamespace(messages=msgs))
+    assert msgs[1]["content"] == "short" and ["_native" in m for m in msgs] == [True, False, False, False]

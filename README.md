@@ -49,7 +49,7 @@ and the expert team **writes, scores and revises its own skills** as it works.
 - **git**, and **openssl** (the dashboard makes its own TLS certificate when it serves beyond localhost).
 - **bubblewrap** (`bwrap`) for onboarding new tools (`dnf install bubblewrap` / `apt install bubblewrap`).
   Everything else works without it.
-- **A model:** an API key for a hosted one (Claude, ChatGPT, an enterprise gateway), or a local
+- **A model:** an API key for a hosted one (Claude, ChatGPT, Gemini, an enterprise gateway), or a local
   OpenAI-compatible server (vLLM, Ollama, llama.cpp, LM Studio, an MLX server).
 - **Package access** for the installer: PyPI, or a wheelhouse you copy in (`--wheelhouse DIR`) on an air-gapped
   network. The installer needs no root; only the optional `--harden-vault` uses sudo.
@@ -182,8 +182,8 @@ It is a self-contained single-page app (no CDNs, system fonts), so it works air-
 
 ## Any model
 
-Model profiles live in `config/models.yaml`, and each one is a choice in the dashboard's model picker. It ships
-with an organization gateway, Claude, ChatGPT and local-server profiles, plus a `my-local-model`
+Model profiles live in `config/models.yaml`, and each one that is set up is a choice in the dashboard's model picker. It ships
+with an organization gateway, Claude, ChatGPT, Gemini and local-server profiles, plus a `my-local-model`
 template to fill in. Site profiles go in `config/models.local.yaml` (git-ignored, merged over it). Edits show up
 in the picker, but restart after credential/profile/default changes to reliably update existing agents.
 Local readiness checks detect placeholders and some missing credentials; they do not validate backend access.
@@ -195,6 +195,7 @@ provider-side fallbacks. Switch with the picker, `--model`,
 | provider | covers | notes |
 |---|---|---|
 | `openai_compat` | vLLM, Ollama, llama.cpp, LM Studio, TGI, LiteLLM, enterprise AI gateways, OpenAI-compatible cloud APIs | `ca_bundle` + `client_cert`/`client_key` for private PKI / mTLS; `api_key_header` for non-Bearer keys |
+| `openai_responses` | OpenAI's own API (the ChatGPT profiles) | tools with reasoning on; nothing is stored at OpenAI (`store: false`) |
 | `anthropic` | Claude via the official SDK | adaptive thinking; server-side fallbacks on the models that offer them (the shipped Opus and Sonnet) |
 
 - `tool_mode: native` uses function calling. For vLLM, start the server with
@@ -742,7 +743,7 @@ mordecai/
   emulation.py            adversary emulation planning: network maps, plan check, emulation plans folder
   reports.py        report writer: example library, case data sources, citation verifier, drafts
   docx.py           markdown -> Word (.docx) export with the standard library
-  llm/              openai_compat, anthropic, text-mode tool calling
+  llm/              openai_compat, openai_responses, anthropic, text-mode tool calling
   tools/            registry/executor, local forensics, vulnerability assessment (vuln_*)
   servers/          MCP servers: security_onion, splunk, elastic, velociraptor, misp, opencti, archer
   toolspecs.py      tool onboarding: adapter specs, the sandbox, proposals, approved tools, MCP quarantine

@@ -659,9 +659,9 @@ Check from Ubuntu before a model run: `curl --connect-timeout 5 --max-time 15 ht
 
 ## 1. Model (required)
 
-The agents need one model profile. Profiles live in **`config/models.yaml`**: every enabled profile there is a
+The agents need one model profile. Profiles live in **`config/models.yaml`**: every enabled profile there that is set up is a
 choice in the dashboard's model picker (and for `--model <profile>` / `/model` on the CLI). The file ships with
-profiles for an organization gateway, Claude, ChatGPT and common local servers, plus a **`my-local-model` template**: fill in its
+profiles for an organization gateway, Claude, ChatGPT, Gemini and common local servers, plus a **`my-local-model` template**: fill in its
 `CHANGE-ME` values (server URL, model id, context size) and it becomes a choice. Copy the block for each extra
 model. The top of the file documents every field.
 
@@ -677,7 +677,8 @@ model. The top of the file documents every field.
   including the shipped Opus/Sonnet IDs.
 - **The picker reloads edited profiles**, but existing agents can retain their old backend/credentials.
   Restart after credential or profile changes to apply them reliably; changed defaults also need a restart. A
-  profile with `CHANGE-ME`, a missing OpenAI/Anthropic key, or a missing Anthropic SDK shows as "needs setup".
+  profile with `CHANGE-ME`, a missing OpenAI/Anthropic/Gemini key, or a missing Anthropic SDK is left out of
+  the picker; Settings lists it as "needs setup" with what is missing.
   These local checks do not validate server reachability, model availability, or arbitrary gateway authentication.
 
 | You have | Profile | Set in `.env` |
@@ -685,7 +686,8 @@ model. The top of the file documents every field.
 | vLLM, Ollama, llama.cpp, LM Studio, TGI, LiteLLM, an MLX server, or any OpenAI-compatible endpoint | `local-ollama`, `local-vllm`, `local-textmode`, or fill in `my-local-model` | the URL and model id (or edit them in the template); an API key only if the server needs one |
 | Your organization's AI gateway (OpenAI-compatible) | `org-gateway` | `GATEWAY_BASE_URL`, `GATEWAY_MODEL`, `GATEWAY_API_KEY`; `GATEWAY_API_KEY_HEADER` if it is not `Authorization: Bearer`; `CA_BUNDLE`; `GATEWAY_CLIENT_CERT` / `GATEWAY_CLIENT_KEY` for mTLS. Get the API root and model ids from the gateway's documentation or help desk. |
 | Claude (Anthropic API) | `claude-opus`, `claude-sonnet`, `claude-haiku` | `ANTHROPIC_API_KEY`; override the profile's `model` with an ID your account supports. Prompts and tool results sent to these profiles go to Anthropic. |
-| OpenAI API (profiles named `chatgpt` in this repo) | `chatgpt`, `chatgpt-luna` | `OPENAI_API_KEY`; set `OPENAI_MODEL` / `OPENAI_MODEL_SMALL` to IDs your API account supports. Prompts and tool results sent to these profiles go to OpenAI. |
+| OpenAI API (profiles named `chatgpt` in this repo) | `chatgpt-astra`, `chatgpt`, `chatgpt-luna` | `OPENAI_API_KEY`; set `OPENAI_MODEL` / `OPENAI_MODEL_SMALL` to IDs your API account supports. Prompts and tool results sent to these profiles go to OpenAI. |
+| Gemini (Google's Gemini API) | `gemini-carbon`, `gemini-neon`, `gemini-helium` | `GEMINI_API_KEY`. Prompts and tool results sent to these profiles go to Google. |
 
 **Steps:**
 1. **Find the exact model id the server expects.** Use `GET <base_url>/models` if your OpenAI-compatible

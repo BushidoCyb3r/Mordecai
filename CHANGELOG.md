@@ -6,6 +6,23 @@ page show the build that is running.
 
 ## [Unreleased]
 
+### Changed
+- The Claude profiles now use Claude Opus 5.6 and Claude Sonnet 5.6. Opus 5.6 requires 30-day data retention.
+- The ChatGPT profiles are now GPT-6.3 Astra, GPT-6.2 Sol and GPT-6 Luna.
+- The model picker always shows its five sections (organizational gateway, Claude, ChatGPT, Gemini, Local) and lists
+  only the models that are set up. Settings lists the others with what they still need.
+- The Ollama, vLLM and llama.cpp profiles count as set up only once `OLLAMA_MODEL`, `VLLM_MODEL` or `LLAMACPP_URL` is
+  set in `config/.env`.
+
+### Added
+- Gemini profiles (Carbon, Neon and Helium) with `GEMINI_API_KEY`. An operation another model started can be resumed on them.
+- The `openai_responses` provider: OpenAI's Responses API, with nothing stored at OpenAI.
+
+### Fixed
+- The ChatGPT profiles could not call tools: OpenAI refuses tools with reasoning over Chat Completions.
+- A long operation on Claude could stop with "bound to a different conversation" after an older subagent report was
+  shortened in Mordecai's context.
+
 ## [0.5.2] - 2026-12-22
 
 ### Changed

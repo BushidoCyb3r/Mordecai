@@ -1653,8 +1653,10 @@ function playbookMenu() {
   return items;
 }
 function modelLabel(name) { const m = S.st && S.st.models.find((x) => x.name === name); return m ? m.label : name; }
-function modelGroups(models) {
-  const groups = new Map();
+const MODEL_GROUPS = ["Gateway", "Claude", "ChatGPT", "Gemini", "Local"];
+const groupLabel = (g) => g === "Gateway" ? "Organizational gateway" : g;
+function modelGroups(models, all) { // all: the standard groups are there even without a model
+  const groups = new Map(MODEL_GROUPS.filter((g) => all || models.some((m) => m.group === g)).map((g) => [g, []]));
   for (const m of models) { if (!groups.has(m.group)) groups.set(m.group, []); groups.get(m.group).push(m); }
   return groups;
 }
@@ -1665,10 +1667,11 @@ async function switchModel(m) {
 async function openModelMenu(anchor) {
   try { await refreshState(); } catch (e) { /* show what we have */ }
   const items = [];
-  for (const [g, list] of modelGroups(S.st.models)) {
-    items.push({ header: g });
-    for (const m of list) items.push({ icon: m.name === S.st.model ? "check" : "box", label: m.label, disabled: S.running || !m.ready,
-      end: m.ready ? m.model : "needs setup", title: m.ready ? `${m.name} · ${m.provider} · ${m.model}` : `${m.name}: ${m.problem}`, run: () => switchModel(m) });
+  for (const [g, list] of modelGroups(S.st.models.filter((m) => m.ready), true)) {
+    items.push({ header: groupLabel(g) });
+    if (!list.length) items.push({ label: "Not set up", end: "Set up…", title: `Set up ${groupLabel(g)}`, run: () => go("settings") });
+    for (const m of list) items.push({ icon: m.name === S.st.model ? "check" : "box", label: m.label, disabled: S.running,
+      end: m.model, title: `${m.name} · ${m.provider} · ${m.model}`, run: () => switchModel(m) });
   }
   items.push("-", { icon: "sliders", label: "Manage models…", end: "models.yaml", run: () => go("settings") });
   openMenu(anchor, items);
@@ -2381,7 +2384,7 @@ function agentModels(st) {
     const sel = el("select", { class: "field", "aria-label": `Model for ${label}`, disabled: S.running },
       same ? el("option", { value: "", text: same }) : null,
       known ? null : el("option", { value, disabled: true, text: `${value} (needs setup)` }),
-      [...modelGroups(ready)].map(([g, list]) => el("optgroup", { label: g }, list.map((m) => el("option", { value: m.name, text: `${m.label} · ${m.provider}` })))));
+      [...modelGroups(ready)].map(([g, list]) => el("optgroup", { label: groupLabel(g) }, list.map((m) => el("option", { value: m.name, text: `${m.label} · ${m.provider}` })))));
     sel.value = value;
     sel.addEventListener("change", async () => {
       sel.disabled = true;
@@ -2455,14 +2458,14 @@ function modelSettings(st) {
   const files = st.models_files || [];
   box.append(el("h2", { css: { fontSize: "15px" }, text: "Models" }),
     el("p", { class: "muted small", css: { margin: "0 0 8px" } },
-      "The model picker lists the profiles in ", el("code", { text: files[0] || "config/models.yaml" }),
+      "The model picker lists the profiles that are set up. They are in ", el("code", { text: files[0] || "config/models.yaml" }),
       files[1] ? [" and your site file ", el("code", { text: files[1] })] : null,
       ". Edit them to add, change or remove models; changes show up here without a restart. API keys go in ", el("code", { text: "config/.env" }), ", referenced as ${VAR}."));
   if (st.models_error) box.append(el("div", { class: "card warn-card" }, el("strong", { text: "Your last edit was not applied: " }), el("span", { class: "mono", text: st.models_error }),
     el("div", { class: "muted small", text: "The dashboard keeps using the profiles from before that edit. Fix the file and reopen this page." })));
   const tb = el("tbody");
   for (const [g, list] of modelGroups(st.models)) {
-    tb.append(el("tr", { class: "group-row" }, el("td", { colspan: "5", text: g })));
+    tb.append(el("tr", { class: "group-row" }, el("td", { colspan: "5", text: groupLabel(g) })));
     for (const m of list) tb.append(el("tr", {},
       el("td", {}, m.name === st.model ? el("span", { class: "chip red", text: "Mordecai" }) : null),
       el("td", {}, el("div", { text: m.label }), el("div", { class: "mono muted", css: { fontSize: "11.5px" }, text: m.name })),

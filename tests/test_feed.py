@@ -143,6 +143,13 @@ def test_conversation_start_drawers_and_time_chart(tmp_path, monkeypatch):
         c.wait("S.connected && document.querySelector('.hero').offsetWidth")
         assert c.js("S.ui.shortcuts.children.length") == 4
         assert c.js("planActions('report_x_v1.md').map((b) => b.textContent || b.title)") == ["Open", "View", ".docx", "Copy path"]
+        c.js("S.st.models.push({name: 'x', label: 'Not ready', group: 'Local', ready: false, problem: 'p'}); fetchState = async () => S.st;"
+             " openModelMenu(S.ui.modelBtn).then(() => 1)")
+        c.wait("!!S.menu")
+        assert c.js("[...S.menu.querySelectorAll('.menu-head')].map((h) => h.textContent)") == [
+            "Organizational gateway", "Claude", "ChatGPT", "Gemini", "Local", "Other"]
+        assert c.js("S.menu.textContent.includes('Not set up') && !S.menu.textContent.includes('Not ready')")
+        c.js("closeMenu()")
         c.js("document.querySelector('.collapse').click()")
         assert c.js("!$('side').offsetWidth && document.activeElement.matches('.menu-btn')")
         c.js("document.activeElement.click()")

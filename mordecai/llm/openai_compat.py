@@ -25,12 +25,16 @@ from .base import DeltaFn, LLMResponse, ToolCall, ToolCallTextFilter, ToolSpec, 
 
 _RETRY_ERRORS = (httpx.ConnectError, httpx.ReadTimeout, httpx.RemoteProtocolError, httpx.ReadError)
 
+_NO_SIGNATURE = {"google": {"thought_signature": "skip_thought_signature_validator"}}
+
 
 class _StreamRefused(Exception):
     """The server does not accept streaming requests (or the stream_options extension)."""
 
 
 class OpenAICompatBackend:
+    path = "/chat/completions"
+
     def __init__(self, profile: ModelProfile):
         if not profile.base_url:
             raise ValueError(f"model profile '{profile.name}' needs base_url")
@@ -59,7 +63,7 @@ class OpenAICompatBackend:
         delay = 2.0
         for attempt in range(5):
             try:
-                r = await self.client.post("/chat/completions", json=body)
+                r = await self.client.post(self.path, json=body)
             except _RETRY_ERRORS:
                 if attempt == 4:
                     raise
@@ -87,7 +91,7 @@ class OpenAICompatBackend:
             calls: dict[int, dict[str, Any]] = {}
             finish, usage, emitted = "", {}, False
             try:
-                async with self.client.stream("POST", "/chat/completions", json=body) as r:
+                async with self.client.stream("POST", self.path, json=body) as r:
                     if r.status_code in (400, 404, 415, 422):
                         raise _StreamRefused(f"HTTP {r.status_code}: {(await r.aread())[:500]!r}")
                     if r.status_code in (408, 429) or r.status_code >= 500:
@@ -174,6 +178,11 @@ class OpenAICompatBackend:
             wire = to_text_mode(messages, tools)
         else:
             wire = [{k: v for k, v in m.items() if not k.startswith("_")} for m in messages]
+            if "generativelanguage.googleapis.com" in self.profile.base_url:
+                for m in wire:  # calls another model made have no signature: Google's placeholder lets Gemini carry on
+                    calls = m.get("tool_calls") or []
+                    if calls and not any(tc.get("extra_content") for tc in calls):
+                        m["tool_calls"] = [{**calls[0], "extra_content": _NO_SIGNATURE}, *calls[1:]]
         body: dict[str, Any] = {
             "model": self.profile.model,
             "messages": wire,
@@ -219,6 +228,9 @@ class OpenAICompatBackend:
                 {"id": c.id, "type": "function", "function": {"name": c.name, "arguments": json.dumps(c.arguments)}}
                 for c in calls
             ]
+            for tc, sent in zip(assistant["tool_calls"], msg.get("tool_calls") or []):
+                if sent.get("extra_content"):  # Gemini's thought signature: it rejects the call without it
+                    tc["extra_content"] = sent["extra_content"]
         usage = data.get("usage") or {}
         return LLMResponse(
             text=text,
@@ -237,6 +249,8 @@ def _merge_tool_delta(calls: dict[int, dict[str, Any]], tc: dict[str, Any]) -> N
     slot = calls.setdefault(i, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
     if tc.get("id"):
         slot["id"] = tc["id"]
+    if tc.get("extra_content"):
+        slot["extra_content"] = tc["extra_content"]
     fn = tc.get("function") or {}
     name = fn.get("name")
     if name:  # some servers repeat the full name on every fragment, others split it

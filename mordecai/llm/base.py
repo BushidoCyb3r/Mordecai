@@ -2,8 +2,8 @@
 
 Internal conversation format is OpenAI chat-completions style dicts:
   {"role": "system"|"user"|"assistant"|"tool", "content": str, "tool_calls": [...], "tool_call_id": str}
-Keys starting with "_" are backend-private (e.g. raw Anthropic content blocks that must be
-replayed verbatim) and are stripped by backends that don't understand them.
+Keys starting with "_" are backend-private ("_native": the provider's own blocks, replayed
+verbatim) and are stripped by backends that don't understand them.
 """
 
 from __future__ import annotations
@@ -207,7 +207,7 @@ def to_text_mode(messages: list[dict[str, Any]], tools: list[ToolSpec]) -> list[
 
 def message_chars(m: dict[str, Any]) -> int:
     """The message as it is sent: without the harness's own keys, and as the provider's blocks where those are replayed."""
-    return len(json.dumps(m.get("_anthropic") or {k: v for k, v in m.items() if not k.startswith("_")}, default=str))
+    return len(json.dumps(m.get("_native") or {k: v for k, v in m.items() if not k.startswith("_")}, default=str))
 
 
 def estimate_tokens(messages: list[dict[str, Any]]) -> int:
