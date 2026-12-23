@@ -6,6 +6,16 @@ page show the build that is running.
 
 ## [Unreleased]
 
+### Fixed
+- `local_strings` with a filter searches the whole file. It searched only the first 5 MB of strings and dropped the
+  notice that the output was cut.
+- `local_tshark` searches the whole capture: `max_packets` limits the matches shown, not the packets read.
+- An interrupted Velociraptor download is no longer taken for the complete file on the next try: a file gets its name
+  only when its size is right (`.part` until then). An incomplete copy already in the vault is reported.
+- Filtered Velociraptor results say when only the first rows were searched.
+- Hashing large evidence no longer freezes the dashboard, and a program's huge output no longer fills the memory.
+- A vulnerability scan that times out keeps what it found until then.
+
 ## [0.6.0] - 2026-12-22
 
 ### Changed

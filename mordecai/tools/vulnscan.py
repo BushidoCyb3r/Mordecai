@@ -27,7 +27,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import socket
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
@@ -35,6 +34,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..policy import _matches_target
+from .forensics import collect
 from .registry import Tool, schema
 from .. import xmlsafe
 
@@ -77,6 +77,7 @@ _RANGE = re.compile(r"^\d{1,3}(-\d{1,3})?(\.(\d{1,3}(-\d{1,3})?|\*)){3}$")  # 10
 _LABEL = re.compile(r"^(?=.*[a-z])[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$", re.I)  # one word: dc01, localhost
 _OUTPUT_FLAG = re.compile(r"^-(o[A-Za-z]?|-?out\S*|-?output\S*|-?log\S*|-?json\S*|-?xml\S*|-?report\S*|-?export\S*)$")
 MAX_TIMEOUT_S = 3600
+MAX_CAPTURE = 64 * 1024 * 1024  # bytes of a scan's output kept
 
 
 def _ip(v: str):
@@ -273,17 +274,11 @@ class VulnTools:
         proc = await asyncio.create_subprocess_exec(*argv, cwd=str(self.raw), env=env, stdin=asyncio.subprocess.DEVNULL,
                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
                                                     start_new_session=True)
-        status = ""
-        try:
-            data, _ = await asyncio.wait_for(proc.communicate(), timeout)
-        except asyncio.TimeoutError:
-            _kill(proc)
-            data, _ = await proc.communicate()
-            status = f"TIMED OUT after {timeout}s (partial output below)"
-        except asyncio.CancelledError:  # the analyst pressed Stop: take the scan down with the task
-            _kill(proc)
-            raise
+        data, _, size, timed_out = await collect(proc, MAX_CAPTURE, timeout)
+        status = f"TIMED OUT after {timeout}s (partial output below)" if timed_out else ""
         text = data.decode("utf-8", errors="replace")
+        if size > MAX_CAPTURE:
+            text += f"\n[OUTPUT CUT: only the first {MAX_CAPTURE:,} of {size:,} bytes were kept]"
         ended = datetime.now(timezone.utc)
         head = (f"$ {tool} {' '.join(_quote(a) for a in args)}\n"
                 f"# targets: {', '.join(targets or []) or '(none)'}\n"
@@ -372,13 +367,6 @@ def _resolve(host: str) -> list[str]:
         return sorted({ai[4][0] for ai in socket.getaddrinfo(host, None)})
     except (socket.gaierror, UnicodeError, OSError):
         return []
-
-
-def _kill(proc) -> None:
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError, OSError):
-        pass
 
 
 def _quote(a: str) -> str:

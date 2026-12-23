@@ -43,7 +43,7 @@ import yaml
 
 from . import saferx
 from .servers.common import tls_context
-from .tools.forensics import PathJail, _kill_group
+from .tools.forensics import PathJail, collect
 from .tools.registry import Tool, schema
 
 if TYPE_CHECKING:
@@ -348,17 +348,11 @@ class Sandbox:
 async def run_process(argv: list[str], cwd: Path, timeout: int) -> dict[str, Any]:
     proc = await asyncio.create_subprocess_exec(*argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                                                 stdin=asyncio.subprocess.DEVNULL, cwd=cwd, start_new_session=True)
-    try:
-        out, err = await asyncio.wait_for(proc.communicate(), timeout)
-    except asyncio.TimeoutError:
-        _kill_group(proc)
-        await proc.wait()
+    out, err, size, timed_out = await collect(proc, MAX_CAPTURE, timeout)
+    if timed_out:
         return {"exit": None, "timed_out": True, "stdout": "", "stderr": f"timed out after {timeout}s"}
-    except asyncio.CancelledError:  # Stop, or the dashboard stopping: the tool and anything it started end too
-        _kill_group(proc)
-        raise
-    return {"exit": proc.returncode, "stdout": out[:MAX_CAPTURE].decode("utf-8", "replace"),
-            "stdout_truncated": len(out) > MAX_CAPTURE, "stderr": err[-4000:].decode("utf-8", "replace")}
+    return {"exit": proc.returncode, "stdout": out.decode("utf-8", "replace"),
+            "stdout_truncated": size > MAX_CAPTURE, "stderr": err.decode("utf-8", "replace")}
 
 
 def parse_file(fmt: str, path: Path) -> dict[str, Any]:

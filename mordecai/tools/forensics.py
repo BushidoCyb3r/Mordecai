@@ -37,6 +37,7 @@ DEFAULT_BINARIES = {
     "floss": "floss", "sigma": "sigma", "dotnet": "dotnet",
 }
 MAX_CAPTURE = 5 * 1024 * 1024
+BATCH = 8 * 1024 * 1024  # output filtered at a time by _first_lines
 # local_run never starts these, whatever forensics.allowed_binaries says: their options run code (exiftool's -if and
 # -p evaluate Perl, -config loads a Perl file) or rewrite files. The value is the tool to use instead.
 NEVER_LOCAL_RUN = {"exiftool": "local_exiftool (read-only metadata, fixed arguments)"}
@@ -181,22 +182,62 @@ class Forensics:
         proc = await asyncio.create_subprocess_exec(
             *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, cwd=cwd,
             stdin=asyncio.subprocess.DEVNULL, start_new_session=True)
-        try:
-            out, err = await asyncio.wait_for(proc.communicate(), timeout or self.timeout)
-        except asyncio.TimeoutError:
-            _kill_group(proc)
-            await proc.wait()
+        out, err, size, timed_out = await collect(proc, MAX_CAPTURE, timeout or self.timeout)
+        if timed_out:
             return f"ERROR: timed out after {timeout or self.timeout}s: {' '.join(argv[:4])} ..."
-        except asyncio.CancelledError:  # the analyst stopped the operation or this subagent, or the dashboard stopped
-            _kill_group(proc)
-            raise
-        text = out[:MAX_CAPTURE].decode("utf-8", "replace")
-        if len(out) > MAX_CAPTURE:  # never let a partial output pass for the whole: counts made from it are partial
-            text += (f"\n[OUTPUT CUT: only the first {MAX_CAPTURE:,} of {len(out):,} bytes are shown. Counts made from "
+        text = out.decode("utf-8", "replace")
+        if size > MAX_CAPTURE:  # never let a partial output pass for the whole: counts made from it are partial
+            text += (f"\n[OUTPUT CUT: only the first {MAX_CAPTURE:,} of {size:,} bytes are shown. Counts made from "
                      "this text are partial; narrow the run, or have the tool write a file and read that.]")
         if proc.returncode != 0:
-            text += f"\n[exit code {proc.returncode}]\n[stderr]\n" + err[-4000:].decode("utf-8", "replace")
+            text += f"\n[exit code {proc.returncode}]\n[stderr]\n" + err.decode("utf-8", "replace")
         return text or "(no output)"
+
+    async def _first_lines(self, argv: list[str], limit: int, grep: str = "") -> str:
+        """The first `limit` output lines (that match `grep`), read as the program writes them: a match is found however
+        far into the output it is, without holding the output in memory. The program is stopped once there are enough."""
+        proc = await asyncio.create_subprocess_exec(
+            *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            stdin=asyncio.subprocess.DEVNULL, start_new_session=True)
+        found: list[str] = []
+        err = bytearray()
+
+        async def read() -> None:
+            rest, eof = b"", False
+            while not eof and len(found) <= limit:
+                batch, size = [rest], len(rest)
+                while size < BATCH:
+                    if not (chunk := await proc.stdout.read(1 << 16)):
+                        eof = True
+                        break
+                    batch.append(chunk)
+                    size += len(chunk)
+                data = b"".join(batch)
+                cut = len(data) if eof else data.rfind(b"\n") + 1 or len(data)  # a line longer than a batch is split
+                rest = data[cut:]
+                lines = data[:cut].decode("utf-8", "replace").removesuffix("\n").split("\n") if cut else []
+                if grep:  # the agent's pattern runs with a time limit (saferx): a backtracking one cannot hang the harness
+                    lines = [lines[i] for i in await saferx.amatching(grep, lines)]
+                found.extend(lines[:limit + 1 - len(found)])
+
+        note = ""
+        errors = asyncio.create_task(_tail(proc.stderr, err))
+        try:
+            await asyncio.wait_for(read(), self.timeout)
+            if len(found) > limit:
+                note = f"\n... more lines: only the first {limit} are shown. Narrow the search to see the rest"
+            else:
+                await asyncio.wait_for(proc.wait(), 30)
+                await errors
+                if proc.returncode:
+                    note = f"\n[exit code {proc.returncode}]\n[stderr]\n" + err.decode("utf-8", "replace")
+        except asyncio.TimeoutError:
+            note = f"\nERROR: timed out after {self.timeout}s, so only part of the input was searched"
+        finally:
+            errors.cancel()
+            await asyncio.gather(errors, return_exceptions=True)
+            await _end(proc)
+        return ("\n".join(found[:limit]) + note).lstrip("\n") or "(no matches in the whole input)"
 
     # ---- tools ----------------------------------------------------------------
     async def tools_inventory(self) -> str:
@@ -233,7 +274,7 @@ class Forensics:
         p = self.jail.check(path)
         st = p.stat()
         magic = await self._run([self._which("file"), "-b", str(p)]) if shutil.which(self.bin["file"]) else "n/a"
-        hashes = sha256_file(p) if p.is_file() else {}
+        hashes = await asyncio.to_thread(sha256_file, p) if p.is_file() else {}
         ts = {k: datetime.fromtimestamp(getattr(st, f"st_{k}"), timezone.utc).isoformat() for k in ("mtime", "atime", "ctime")}
         return "\n".join([f"path: {p}", f"size: {st.st_size}", f"mode: {oct(st.st_mode)}", f"type: {magic.strip()}",
                           *[f"{k}: {v}" for k, v in ts.items()], *[f"{k}: {v}" for k, v in hashes.items()]])
@@ -256,12 +297,8 @@ class Forensics:
     async def strings(self, path: str, min_len: int = 6, encoding: str = "ascii", grep: str = "", max_lines: int = 500) -> str:
         p = self.jail.check(path)
         enc = {"ascii": "s", "utf16le": "l", "utf16be": "b"}.get(encoding, "s")
-        out = await self._run([self._which("strings"), "-a", "-t", "x", "-n", str(min_len), "-e", enc, str(p)])
-        lines = out.splitlines()
-        if grep:  # the agent's pattern runs with a time limit (saferx): a backtracking one cannot hang the harness
-            lines = [lines[i] for i in await saferx.amatching(grep, lines)]
-        more = f"\n... {len(lines) - max_lines} more lines" if len(lines) > max_lines else ""
-        return "\n".join(lines[:max_lines]) + more
+        return await self._first_lines([self._which("strings"), "-a", "-t", "x", "-n", str(min_len), "-e", enc, str(p)],
+                                       max(1, max_lines), grep)
 
     async def yara_scan(self, target: str, rules: str = "", recursive: bool = True) -> str:
         t = self.jail.check(target)
@@ -347,7 +384,7 @@ class Forensics:
 
     async def tshark(self, pcap: str, display_filter: str = "", fields: list[str] | None = None, max_packets: int = 500) -> str:
         p = self.jail.check(pcap)
-        argv = [self._which("tshark"), "-n", "-r", str(p), "-c", str(min(max_packets, 20000))]
+        argv = [self._which("tshark"), "-n", "-r", str(p)]  # no -c: it limits the packets read, not the matches
         if display_filter:
             argv += ["-Y", display_filter]
         if fields:
@@ -356,7 +393,7 @@ class Forensics:
                 if not re.fullmatch(r"[A-Za-z0-9_.]+", f):
                     return f"ERROR: bad field {f!r}"
                 argv += ["-e", f]
-        return await self._run(argv)
+        return await self._first_lines(argv, max(1, min(max_packets, 20000)) + bool(fields))  # + the header line
 
     async def evtx_hunt(self, evtx_path: str, min_level: str = "medium") -> str:
         p = self.jail.check(evtx_path)
@@ -730,6 +767,48 @@ class Forensics:
                  "exiftool: use local_exiftool.",
                  schema({"binary": S, "args": L, "timeout_s": I}, ["binary", "args"]), self.run),
         ]
+
+
+async def _tail(stream: Any, into: bytearray, keep: int = 4000) -> None:
+    """Read a stream to its end, keeping its last bytes."""
+    while chunk := await stream.read(1 << 16):
+        into += chunk
+        del into[:-keep]
+
+
+async def collect(proc: Any, keep: int, timeout: float) -> tuple[bytes, bytes, int, bool]:
+    """Wait for a program started in its own session: (the first `keep` bytes of its stdout, the end of its stderr, how
+    many bytes stdout had, timed out?). The rest is read and dropped, so a huge output never fills the memory. After a
+    timeout the program and what it started are killed, and what it wrote until then is returned."""
+    out, err = bytearray(), bytearray()
+    size = 0
+
+    async def read() -> None:
+        nonlocal size
+        while chunk := await proc.stdout.read(1 << 16):
+            size += len(chunk)
+            out.extend(chunk[:max(0, keep - len(out))])
+
+    timed_out = False
+    try:
+        await asyncio.wait_for(asyncio.gather(read(), *([_tail(proc.stderr, err)] if proc.stderr else []), proc.wait()), timeout)
+    except asyncio.TimeoutError:
+        await _end(proc)
+        timed_out = True
+    except asyncio.CancelledError:  # the analyst stopped the operation or this subagent, or the dashboard stopped
+        _kill_group(proc)
+        raise
+    return bytes(out), bytes(err), size, timed_out
+
+
+async def _end(proc: Any) -> None:
+    """Kill a program and what it started, if it still runs, and read its pipes empty: until then it is not gone."""
+    if proc.returncode is None:
+        _kill_group(proc)
+    try:
+        await asyncio.wait_for(asyncio.gather(*[_tail(s, bytearray()) for s in (proc.stdout, proc.stderr) if s], proc.wait()), 5)
+    except asyncio.TimeoutError:
+        pass  # something that left the process group still holds a pipe
 
 
 def _kill_group(proc: Any) -> None:
