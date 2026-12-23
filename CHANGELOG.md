@@ -21,6 +21,13 @@ page show the build that is running.
 - Only a person's denial is learned. A timeout or an automatic denial is recorded as decided by nobody.
 - Each denial keeps its own reason per action and target, and changing a finding's verdict retires what the earlier
   verdict taught.
+- The dashboard and the command line can work on the same case at once: neither overwrites what the other saved.
+- Switching to a case that cannot be opened leaves the dashboard on the current case, still working.
+- An answer cut off at the model's output limit is continued, and marked when it is still not complete. A reply whose
+  connection dropped is asked for again.
+- A connector that is down no longer ends the run when a target's name is looked up. With protected assets set, a target
+  that cannot be looked up needs approval.
+- A server that answers "try again later" with a date no longer causes an error.
 - The training export rates each conversation by its own rating, not by the last rating of the session.
 
 ## [0.6.0] - 2026-12-22

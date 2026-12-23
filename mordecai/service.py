@@ -612,7 +612,7 @@ def _is_dashboard(pid: int, config: Path | None = None) -> bool:
         return False
     argv = _cmdline(pid)
     joined = " ".join(argv)
-    if not (("mordecai" in joined or "mordecai" in joined) and {"dashboard", "gui"} & set(argv)):
+    if not ("mordecai" in joined and {"dashboard", "gui"} & set(argv)):
         return False
     return config is None or _config_of(pid, argv) == config
 

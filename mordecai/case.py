@@ -15,11 +15,13 @@ import hashlib
 import json
 import re
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from . import handoff, huntplans
+from .audit import fcntl
 from .tools.registry import Tool, schema
 
 SEVERITIES = ["informational", "low", "medium", "high", "critical"]
@@ -53,29 +55,57 @@ class Case:
         # the forensic jail (evidence roots + this case's folder), set by the harness: evidence is registered only from
         # there, so an agent cannot use the register to probe other files on this machine
         self.jail: Any = None
-        if self.path.exists():
-            self.data = json.loads(self.path.read_text())
-            self.data.setdefault("statements", [])
-        else:
-            self.data = {"id": case_id, "opened": _now(), "status": "open", "investigation": "", "notes": [], "iocs": [],
-                         "timeline": [], "findings": [], "evidence": [], "statements": []}
-            self._save()
+        self._seen: tuple[int, int] | None = None  # the file this copy of the data came from
+        self.data: dict[str, Any] = {"id": case_id, "opened": _now(), "status": "open", "investigation": "", "notes": [],
+                                     "iocs": [], "timeline": [], "findings": [], "evidence": [], "statements": []}
+        with self._locked():
+            if not self.path.exists():
+                self._save()
 
     @property
     def artifacts(self) -> Path:
         return self.dir / "artifacts"
 
+    def _stamp(self) -> tuple[int, int] | None:
+        try:
+            st = self.path.stat()
+        except FileNotFoundError:
+            return None
+        return st.st_ino, st.st_mtime_ns
+
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        """One writer at a time, in this process and in others (dashboard + CLI), starting from what the last one saved."""
+        with self._lock, open(self.dir / ".case.lock", "a") as fh:  # closing the file releases the lock
+            if fcntl:
+                fcntl.flock(fh, fcntl.LOCK_EX)
+            if (now := self._stamp()) and now != self._seen:
+                self.data = {"statements": [], **json.loads(self.path.read_text())}
+                self._seen = now
+            yield
+
+    @contextmanager
+    def change(self) -> Iterator[dict[str, Any]]:
+        """Every change to the case goes through here: the current data, saved when the block ends."""
+        with self._locked():
+            yield self.data
+            self._save()
+
     def _save(self) -> None:
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.data, indent=2, default=str))
         tmp.replace(self.path)
+        self._seen = self._stamp()
 
     def _append(self, key: str, item: dict[str, Any]) -> str:
-        with self._lock:
-            item = {"id": f"{key[:3].upper()}-{len(self.data[key]) + 1:04d}", "ts": _now(), **item}
-            self.data[key].append(item)
-            self._save()
-            return item["id"]
+        with self.change() as d:
+            return self._add(d, key, item)
+
+    @staticmethod
+    def _add(d: dict[str, Any], key: str, item: dict[str, Any]) -> str:
+        item = {"id": f"{key[:3].upper()}-{len(d[key]) + 1:04d}", "ts": _now(), **item}
+        d[key].append(item)
+        return item["id"]
 
     # ---- tool handlers ----------------------------------------------------
     def add_note(self, text: str, author: str = "agent") -> str:
@@ -83,20 +113,20 @@ class Case:
 
     def add_ioc(self, type: str, value: str, context: str, confidence: str = "medium",
                 attack_techniques: list[str] | None = None) -> str:
-        for i in self.data["iocs"]:
-            if i["type"] == type and i["value"] == value:
-                return f"IOC already recorded as {i['id']}"
-        iid = self._append("iocs", {"type": type, "value": value, "context": context, "confidence": confidence,
-                                    "attack_techniques": attack_techniques or []})
+        with self.change() as d:
+            for i in d["iocs"]:
+                if i["type"] == type and i["value"] == value:
+                    return f"IOC already recorded as {i['id']}"
+            iid = self._add(d, "iocs", {"type": type, "value": value, "context": context, "confidence": confidence,
+                                        "attack_techniques": attack_techniques or []})
         return f"recorded {iid}"
 
     def add_timeline_event(self, timestamp: str, description: str, host: str = "", source: str = "",
                            attack_technique: str = "") -> str:
-        eid = self._append("timeline", {"event_time": timestamp, "host": host, "description": description,
-                                        "source": source, "attack_technique": attack_technique})
-        with self._lock:
-            self.data["timeline"].sort(key=lambda e: e.get("event_time", ""))
-            self._save()
+        with self.change() as d:
+            eid = self._add(d, "timeline", {"event_time": timestamp, "host": host, "description": description,
+                                            "source": source, "attack_technique": attack_technique})
+            d["timeline"].sort(key=lambda e: e.get("event_time", ""))
         return f"recorded {eid}"
 
     def add_finding(self, title: str, severity: str, description: str, attack_techniques: list[str] | None = None,
@@ -136,11 +166,10 @@ class Case:
             checks[e["id"]] = {"ts": _now(), "action": f"verified: {status}", "by": "harness"}
             rows.append({"id": e["id"], "path": e["path"], "status": status, "registered_sha256": e["hashes"]["sha256"],
                          **({"now_sha256": now} if status == "MISMATCH" else {})})
-        with self._lock:  # hashing runs in a thread, next to other changes
-            for e in self.data["evidence"]:
+        with self.change() as d:  # hashing took its time: others may have changed the case since
+            for e in d["evidence"]:
                 if e["id"] in checks:
                     e.setdefault("custody", []).append(checks[e["id"]])
-            self._save()
         out = {"checked": len(rows), **counts, "full_sha256_compared": True, "evidence": rows}
         if unknown:
             out["unknown_ids"] = unknown
@@ -168,11 +197,10 @@ class Case:
             return next((dict(r) for r in self.data.get(key, []) if r.get("id") == want), None) if key else None
 
     def set_verdict(self, finding_id: str, verdict: str, note: str = "") -> bool:
-        with self._lock:
-            for f in self.data["findings"]:
+        with self.change() as d:
+            for f in d["findings"]:
                 if f["id"] == finding_id:
                     f["verdict"], f["verdict_note"] = verdict, note
-                    self._save()
                     return True
         return False
 

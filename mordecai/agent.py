@@ -161,6 +161,12 @@ def load_experts(cfg: HarnessConfig) -> dict[str, ExpertDef]:
 # ---------------------------------------------------------------------------
 DELTA_INTERVAL_S = 0.05  # streamed text is batched into one "delta" event per ~50 ms per agent
 MAX_EMPTY_REPLIES = 2    # small local models sometimes stop with an empty reply; ask them to answer instead
+MAX_CONTINUES = 2        # an answer that hits the model's output limit is continued at most this many times
+CUT_OFF = ("length", "max_tokens")  # stop reasons that mean the reply is not whole
+CUT_MARK = re.compile(r"\n?\[output (truncated|cut off)[^\]]*\]\s*$")  # what a backend adds to such a reply
+CUT_NOTE = "\n\n[This answer was cut off at the model's output limit and is not complete.]"
+CUT_NUDGE = ("[Harness] Your last reply was cut off at the output limit. If it was your answer, continue it exactly where "
+             "it stopped and repeat nothing. If you were calling a tool, call it again with shorter arguments.")
 MAX_LOOP_RETRIES = 2     # a reply stuck repeating itself is cut off and re-asked at most this many times per turn
 LOOP_NUDGE = ("[Harness] Your last reply was cut off because it kept repeating the same text: {snippet}. "
               "Do not repeat yourself or list items over and over. Continue the task: answer briefly from the tool "
@@ -440,6 +446,7 @@ class Agent:
     async def _loop(self) -> str:
         final = ""
         empty = loops = 0
+        parts: list[str] = []  # an answer that came in several replies
         for _ in range(self.max_steps):
             if self.inbox:
                 notes, self.inbox = self.inbox, []
@@ -465,8 +472,14 @@ class Agent:
                     self.messages.pop()  # an empty assistant turn is noise (and some servers reject it on replay)
                     self.messages.append({"role": "user", "content": EMPTY_REPLY_NUDGE})
                     continue
-                final = resp.text
+                cut = resp.stop_reason in CUT_OFF
+                parts.append(CUT_MARK.sub("", resp.text) if cut else resp.text)
+                if cut and len(parts) <= MAX_CONTINUES:
+                    self.messages.append({"role": "user", "content": CUT_NUDGE})
+                    continue
+                final = "".join(parts) + (CUT_NOTE if cut else "")
                 break
+            parts = []
             await self._run_calls(resp.tool_calls, resp.text)
             if self.terminal is not None:
                 final = self.terminal.get("summary", "")
@@ -476,7 +489,8 @@ class Agent:
                 "Step budget exhausted. Do not call tools. Give your final report now: what you did, what you "
                 "found (with evidence), what remains open, and recommended next steps.")})
             try:
-                final = (await self._step([])).text
+                resp = await self._step([])
+                final = resp.text + (CUT_NOTE if resp.stop_reason in CUT_OFF else "")
             except RepetitionLoop as e:
                 self._loop_guard(e, MAX_LOOP_RETRIES + 1)
                 final = self.LOOP_GIVE_UP
@@ -1059,11 +1073,12 @@ class Harness:
                 ip = str(info.get("last_ip") or "")
                 ip = ip.rsplit(":", 1)[0].strip("[]") if ip.count(":") == 1 or ip.startswith("[") else ip
                 aliases = [x for x in (os_info.get("hostname"), os_info.get("fqdn"), ip) if x]
-            except (json.JSONDecodeError, TypeError, AttributeError, IndexError):
+            except Exception as e:  # a connector that is down must not end the run: the gate decides without a name
+                self.audit.record("target_lookup_failed", target=value, tool=t.name, error=f"{type(e).__name__}: {e}"[:300])
                 aliases = []
             if aliases:
+                self._alias_cache[value] = (time.monotonic(), aliases)  # a failed lookup is tried again next time
                 break
-        self._alias_cache[value] = (time.monotonic(), aliases)
         return aliases
 
     def _system(self, role_prompt: str) -> str:
@@ -1721,8 +1736,8 @@ class Harness:
         if playbook in self.policy.gate_all_playbooks:  # before the orchestrator takes any step
             self.gate_conversation(f"{playbook.replace('_', ' ')} playbook")
         if not self.case.data.get("investigation"):
-            self.case.data["investigation"] = text
-            self.case._save()
+            with self.case.change() as d:
+                d["investigation"] = d.get("investigation") or text
         parts = [text]
         if mem := self.memory.context_block(text):
             parts.append(mem)
@@ -2024,10 +2039,9 @@ class Harness:
 
     def rate(self, rating: int, note: str = "", by: str = "") -> None:
         by = by or self.cfg.operator
-        self.case.data.setdefault("ratings", []).append({"run": self.session, "rating": rating, "note": note,
-                                                         "by": by,
-                                                         "conversation": self.conversation["id"] if self.conversation else ""})
-        self.case._save()
+        with self.case.change() as d:
+            d.setdefault("ratings", []).append({"run": self.session, "rating": rating, "note": note, "by": by,
+                                                "conversation": self.conversation["id"] if self.conversation else ""})
         settled = self.skills.settle_conversation(self.conversation["id"], rating) if self.conversation else 0
         self.audit.record("session_rating", session=self.session, rating=rating, note=note, skill_uses_settled=settled, by=by)
         if len(note.split()) >= 5:  # a comment on how it went (not just "good") is guidance for the next operation

@@ -603,3 +603,51 @@ def test_only_a_person_denies(tmp_path):
         return False, "no analyst decision within 1s", ""
     assert "analyst DENIED" in reason(person) and "analyst DENIED" in reason(console)
     assert "analyst DENIED" not in reason(timeout) and "analyst DENIED" not in reason(deny_all_approver)
+
+
+def test_two_processes_can_change_one_case(tmp_path):
+    from mordecai.case import Case
+    a, b = Case(tmp_path, "C1"), Case(tmp_path, "C1")
+    a.add_finding("from the dashboard", "low", "d")
+    b.add_finding("from the command line", "low", "d")
+    a.add_ioc("ipv4", "203.0.113.9", "x")
+    assert "already recorded" in b.add_ioc("ipv4", "203.0.113.9", "x")
+    b.set_verdict("FIN-0001", "tp")
+    a.add_note("last")
+    d = Case(tmp_path, "C1").data
+    assert [(f["id"], f["title"], f["verdict"]) for f in d["findings"]] == [
+        ("FIN-0001", "from the dashboard", "tp"), ("FIN-0002", "from the command line", "unreviewed")]
+    assert len(d["iocs"]) == 1 and len(d["notes"]) == 1
+    # and really at the same time, from several processes
+    import subprocess
+    code = ("import sys; from pathlib import Path; from mordecai.case import Case\n"
+            f"c = Case(Path({str(tmp_path)!r}), 'C1')\nfor i in range(25): c.add_note(sys.argv[1])")
+    procs = [subprocess.Popen([sys.executable, "-c", code, str(n)], cwd=ROOT) for n in range(3)]
+    assert [p.wait(60) for p in procs] == [0, 0, 0]
+    ids = [n["id"] for n in Case(tmp_path, "C1").data["notes"]]
+    assert len(ids) == len(set(ids)) == 76
+
+
+def test_a_target_that_cannot_be_looked_up_needs_approval(tmp_path, monkeypatch):
+    from test_harness import ScriptedBackend, write_config
+
+    from mordecai import agent as agent_mod
+    from mordecai.config import load_config
+    from mordecai.tools.registry import Tool, schema
+    monkeypatch.setattr(agent_mod, "make_backend", lambda profile: ScriptedBackend({}))
+    h = agent_mod.Harness(load_config(write_config(tmp_path)), "T-1", interactive=False)
+    up = []
+
+    async def info(client_id):
+        if not up:
+            raise ConnectionError("connector is down")
+        return '[{"os_info": {"hostname": "ws01"}}]'
+    h.registry.add(Tool("velociraptor__client_info", "", schema({}), info))
+    cid = "C.4444444444444444"
+    assert asyncio.run(h._resolve_target("x", cid)) == []
+    up.append(1)
+    assert asyncio.run(h._resolve_target("x", cid)) == ["ws01"]  # the failure was not remembered
+    g = gate(tmp_path / "evidence", asked := [])
+    g.allowed_targets = []
+    d = asyncio.run(g.authorize("velociraptor__collect_artifact", {"client_id": cid}, "", "a"))
+    assert d.allowed and "may be protected" in asked[-1]

@@ -409,3 +409,72 @@ def test_anthropic_usage_counts_cached_prompt_tokens():
     u = SimpleNamespace(input_tokens=12, output_tokens=300, cache_read_input_tokens=41000, cache_creation_input_tokens=900)
     assert usage_of(u) == {"input": 41912, "output": 300, "cached": 41000}
     assert usage_of(SimpleNamespace(input_tokens=5, output_tokens=7)) == {"input": 5, "output": 7, "cached": 0}
+
+
+def test_a_dropped_stream_is_asked_for_again(monkeypatch):
+    async def no_wait(s):
+        waits.append(s)
+    waits, replies = [], []
+    monkeypatch.setattr(openai_compat.asyncio, "sleep", no_wait)
+
+    def handler(req):
+        return httpx.Response(200, content=sse_lines(replies.pop(0)))
+    whole = [delta("Host is "), delta("clean."), delta(finish="stop"), "[DONE]"]
+    replies += [[delta("Host is ")], whole]
+    b = oa_backend(handler)
+    assert asyncio.run(b.chat(MSGS, TOOLS, on_delta=lambda t: None)).text == "Host is clean." and not replies
+    # known to mark the end: a reply that never gets one is an error, not an answer
+    replies += [[delta("Host is ")]] * 5
+    with pytest.raises(httpx.RemoteProtocolError):
+        asyncio.run(b.chat(MSGS, TOOLS, on_delta=lambda t: None))
+    # a server that never marks the end still works, and is asked twice only the first time
+    replies += [[delta("Fine.")]] * 3
+    b = oa_backend(handler)
+    assert [asyncio.run(b.chat(MSGS, TOOLS, on_delta=lambda t: None)).text for _ in range(2)] == ["Fine.", "Fine."] and not replies
+
+
+def test_retry_after_may_be_a_date(monkeypatch):
+    async def no_wait(s):
+        waits.append(s)
+    waits = []
+    monkeypatch.setattr(openai_compat.asyncio, "sleep", no_wait)
+    after = ["Wed, 21 Oct 2026 07:28:00 GMT", "7", None]
+
+    def handler(req):
+        if after:
+            h = after.pop(0)
+            return httpx.Response(429, headers={"retry-after": h} if h else {})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]})
+    assert asyncio.run(oa_backend(handler).chat(MSGS, TOOLS)).text == "ok" and waits == [2.0, 7.0, 8.0]
+
+
+def test_an_answer_cut_at_the_output_limit_is_continued(tmp_path, monkeypatch):
+    from mordecai.llm.base import LLMResponse
+    replies = []
+
+    class Cutting:
+        profile_name, context_tokens = "fake", 100000
+
+        async def chat(self, messages, tools, on_delta=None):
+            seen.append(messages[-1]["content"])
+            text, stop = replies.pop(0)
+            return LLMResponse(text, [], {"role": "assistant", "content": text}, stop, {"input": 1, "output": 1})
+
+        async def aclose(self):
+            pass
+    seen: list[str] = []
+    monkeypatch.setattr(agent_mod, "make_backend", lambda profile: Cutting())
+    h = agent_mod.Harness(load_config(write_config(tmp_path)), "CUT-1", interactive=False)
+
+    async def go():
+        await h.start()
+        try:
+            replies.extend([("The host is not", "length"), (" compromised.", "stop")])
+            one = await h.investigate("check it")
+            replies.extend([("a\n[output truncated at max_tokens; tool calls dropped]", "max_tokens"), ("b", "length"), ("c", "length")])
+            return one, await h.investigate("again")
+        finally:
+            await h.close()
+    one, two = asyncio.run(go())
+    assert one == "The host is not compromised." and "cut off at the output limit" in seen[1]
+    assert two.startswith("abc\n") and "not complete" in two

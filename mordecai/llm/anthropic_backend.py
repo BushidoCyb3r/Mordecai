@@ -161,6 +161,8 @@ class AnthropicBackend:
                     calls.append(ToolCall(b.id, b.name, args, err))
 
         assistant: dict[str, Any] = {"role": "assistant", "content": text or None, "_native": raw_blocks}
+        if msg.stop_reason == "max_tokens":
+            del assistant["_native"]  # its tool calls were dropped, and the API rejects a call without a result
         if calls:
             assistant["tool_calls"] = [
                 {"id": c.id, "type": "function", "function": {"name": c.name, "arguments": json.dumps(c.arguments)}}
