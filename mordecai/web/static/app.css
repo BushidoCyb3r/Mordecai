@@ -134,6 +134,8 @@ input[type=checkbox] { accent-color: var(--red); }
 .md h1 { font-size: 17px; }
 .md ul, .md ol { margin: 0 0 10px; padding-left: 22px; }
 .md li { margin: 2px 0; }
+.md p.substep { margin: 2px 0; padding-left: 22px; }
+.md li ul, .md li ol { margin: 0; }
 .md pre { margin: 0 0 10px; font-size: 12px; background: var(--elev); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; overflow-x: auto; white-space: pre; }
 .md blockquote { margin: 0 0 10px; padding-left: 12px; border-left: 2px solid var(--line-2); color: var(--text-2); }
 .md hr { border: 0; border-top: 1px solid var(--line); margin: 14px 0; }
@@ -580,6 +582,11 @@ table.list tbody tr:hover td { background: var(--hover); }
 .menu-head:first-child { padding-top: 4px; }
 .list .group-row td { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-3); background: var(--elev); }
 .warn-card { border-color: var(--warn); background: var(--warn-bg); margin-bottom: 10px; }
+/* the approval window: what will run comes first and scrolls by itself, and the buttons stay in view */
+.dialog.ask { display: flex; flex-direction: column; }
+.dialog.ask .dialog-body { min-height: 160px; overflow: auto; }
+.ask-args { flex: none; max-height: 36vh; overflow: auto; }
+.ask-args, .kv .mono, .banner .txt { unicode-bidi: bidi-override; } /* right-to-left letters stay in the order that runs */
 /* approval mode (gate everything) and the exact command in approvals */
 .posture.gate { border-color: var(--warn); color: var(--warn); background: var(--warn-bg); }
 .posture.gate[hidden] { display: none; }

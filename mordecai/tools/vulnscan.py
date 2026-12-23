@@ -37,7 +37,7 @@ from typing import Any, Callable
 from ..policy import _is_net, _matches_target
 from .forensics import collect
 from .registry import Tool, schema
-from .. import xmlsafe
+from .. import huntplans, xmlsafe
 
 # Assessment programs: discovery, service/version and TLS checks, web and vulnerability scanners, enumeration,
 # exploit-database lookups and local audits. Nothing here exploits, cracks passwords or floods.
@@ -52,8 +52,9 @@ _CURL_FLAGS = r"-[aBfgGiIjJklLMnNOpqRsSvVZ0-9#:]*"  # curl's short options witho
 DEFAULT_DENY: dict[str, list[str]] = {
     # a config file can carry any option, including the ones refused below, where this check cannot see them
     "*": [r"(^|\s)--?(exec|execute|shell|upload|delete)(\s|=|$)", r"(^|\s)--?config(\s|=|$)"],
-    "nmap": [r"--script[= ]\S*(exploit|brute|dos|intrusive|malware|fuzzer|flood|slowloris)",
-             r"--script-args[= ]\S*unsafe", r"(^|\s)--?i[RL]", r"(^|\s)--?res\w*(\s|=|$)"],  # random targets, a target list, --resume
+    # an option is searched up to its next copy, so that a long argument is read only once
+    "nmap": [r"--script[= ](?:(?!--script[= ])\S)*(exploit|brute|dos|intrusive|malware|fuzzer|flood|slowloris)",
+             r"--script-args[= ](?:(?!--script-args[= ])\S)*unsafe", r"(^|\s)--?i[RL]", r"(^|\s)--?res\w*(\s|=|$)"],  # random targets, a target list, --resume
     "nuclei": [r"(^|\s)-(tags|itags|include-tags|t|templates|tc|template-condition)[= ]\S*(dos|fuzz|intrusive|brute)",
                r"(^|\s)-(l|list|resume|code|headless)(\s|=|$)"],
     "httpx": [r"(^|\s)-(l|list)(\s|=|$)"],
@@ -81,11 +82,12 @@ READ_DIRS = ["/usr/share", "/opt", "/var/lib/nuclei", "/root/nuclei-templates"]
 FILE_EXT = {"xml", "txt", "json", "jsonl", "yaml", "yml", "csv", "html", "htm", "nmap", "gnmap", "lst", "conf", "cfg",
             "nse", "md", "log", "out", "php", "asp", "aspx", "jsp", "js", "sh", "py", "pem", "crt", "key", "db"}
 _AUTHORITY = re.compile(r"://([^/?#\s]*)")
-_URL = re.compile(r"[a-z][a-z0-9+.-]*://(\[[^\]]+\]|[^/:?#\s,]+)[^\s,]*", re.I)
+# a URL with its host as the group, or a run of letters that starts none (no group), matched so that it is read only once
+_URL = re.compile(r"[a-z][a-z0-9+.-]*(?:://(\[[^\]]+\]|[^/:?#\s,]+)[^\s,]*)?", re.I)
 _ONE_SLASH = re.compile(r"(^|[^a-z0-9+.-])(https?|ftps?|wss?|dict|gophers?|imaps?|ldaps?|mqtts?|pop3s?|rtsp|scp|sftp|smbs?|smtps?|"
                         r"telnet|tftp|ip[fn]s):/(?!/[^/])", re.I)
 _HOSTNAME = re.compile(r"^(?=.{1,253}$)(?:[a-z0-9_][a-z0-9_-]{0,62}\.)+[a-z][a-z0-9-]{0,62}\.?$", re.I)
-_BRACKETS = re.compile(r"\[([0-9a-f.]*[:.][0-9a-f:.]+)\]", re.I)  # [::1]
+_BRACKETS = re.compile(r"\[([0-9a-f]*[:.][0-9a-f:.]+)\]", re.I)  # [::1]
 _QUAD = re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])")
 # 10.0.0.1-50, 10.0.*.1, 10.0.0.- and 10.0.0.1-10.0.0.9 (not port ranges); 10.0.0.5,7-9 is an nmap octet list
 _RANGE = re.compile(r"^(\d{1,3}(-\d{0,3})?(\.(\d{1,3}(-\d{0,3})?|-\d{0,3}|\*)){3}|[\d.]+\.\d+-\d+(\.\d+){3})$")
@@ -168,17 +170,17 @@ def hosts_in_args(args: list[str], resolve: Callable[[str], list[str]] | None = 
             problems.append(f"'{tok}': file: URLs read files on this machine, not targets")
             continue
         if tool == "curl":
-            tok = re.sub(r"(\\[nrt])+$", "", re.sub(r"%\{[a-z_.]+\}", "", tok.removeprefix("--url="), flags=re.I))  # -w '%{http_code}\n'
+            tok = re.sub(r"(?<!\\[nrt])(\\[nrt])+$", "", re.sub(r"%\{[a-z_.]+\}", "", tok.removeprefix("--url="), flags=re.I))  # -w '%{http_code}\n'
             if why := _unclear(tok):
                 problems.append(f"'{tok}': {why}")
                 continue
         if any("@" in a for a in _AUTHORITY.findall(tok)):  # http://10.0.0.5:80@other.example/ goes to other.example
             problems.append(f"'{tok}': write URLs without a user name (no @ before the path)")
             continue
-        for url_host in _URL.findall(tok):
+        for url_host in filter(None, _URL.findall(tok)):
             hosts.append(url_host.strip("[]").lower().rstrip("."))
         # A URL's path and query are opaque, even when they contain dotted names or numbers.
-        rest = _URL.sub(" ", tok)
+        rest = _URL.sub(lambda m: " " if m[1] else m[0], tok)
         if _ONE_SLASH.search(tok):  # curl reads http:/x and http:///x as http://x
             problems.append(f"'{tok}': write URLs with two slashes (http://host/)")
             continue
@@ -381,14 +383,7 @@ class VulnTools:
     def save_report(self, name: str, content: str) -> str:
         slug = re.sub(r"[^A-Za-z0-9._-]+", "_", re.sub(r"\.md$", "", Path(name).name, flags=re.I)).strip("_")[:80] or "report"
         slug = re.sub(r"^vuln_report_", "", slug)
-        self.folder.mkdir(parents=True, exist_ok=True)
-        path = self.folder / f"vuln_report_{slug}.md"
-        if path.exists():
-            older = self.folder / "older"
-            older.mkdir(exist_ok=True)
-            stamp = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-            os.replace(path, older / f"{path.stem}.{stamp}.md")
-        path.write_text(content, encoding="utf-8")
+        path = huntplans.write_versioned(self.folder, f"vuln_report_{slug}.md", content)
         if self.on_saved:
             self.on_saved(path, "vuln_report")
         return f"saved {path}"

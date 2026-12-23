@@ -491,3 +491,57 @@ def test_keyboard_walkthrough_and_rendered_audit(tmp_path, monkeypatch):
         chrome.close()
         server.should_exit = True
         th.join(20)
+
+
+@pytest.mark.skipif(CHROME is None, reason="no Chrome/Chromium on this host")
+def test_a_redraw_keeps_focus_and_unsent_note_on_the_same_item(tmp_path, monkeypatch):
+    from mordecai import agent as agent_mod
+    from mordecai.config import load_config
+    from mordecai.web.app import Dashboard
+
+    monkeypatch.setattr(agent_mod, "make_backend", lambda profile: ScriptedBackend({}))
+    dash = Dashboard(load_config(write_config(tmp_path)), "A11Y-2", token="test-token")
+    h = dash.harness
+    for i in (1, 2, 3):
+        h.case.add_finding(f"Odd DNS from ws0{i}", "medium", "x")
+    memories = [h.memory.add("lesson", f"Lesson {i}", f"What was learned about ws0{i}", source="agent") for i in (1, 2)]
+    focused = "document.activeElement.getAttribute('aria-label')"
+    notes = "Object.fromEntries([...document.querySelectorAll('.finding')].map((f) => [f.dataset.ref, f.querySelector('input').value]).filter(([, v]) => v))"
+    settle = "new Promise((r) => setTimeout(() => r(true), 600))"  # past the debounced refresh
+    with Served(dash, tmp_path) as c:
+        c.wait("S.connected")
+        c.js("if (!S.insp.open) toggleInsp(); document.querySelector('[aria-label=\"Verdict note for FIN-0003\"]').focus(); true")
+        c.send("Input.insertText", {"text": "nightly "})
+        h.case.add_finding("Beaconing from ws04", "critical", "x")  # sorted above the others
+        c.js("refreshState().then(() => true)")
+        assert c.js("document.querySelectorAll('.finding').length") == 4
+        c.send("Input.insertText", {"text": "backup"})
+        assert c.js(focused) == "Verdict note for FIN-0003" and c.js(notes) == {"FIN-0003": "nightly backup"}
+
+        # a verdict that could not be saved keeps the note; a saved one clears it
+        c.js("window.realApi = api; api = async () => { throw new Error('offline'); };"
+             " document.querySelector('[aria-label=\"False positive, FIN-0003\"]').focus(); true")
+        c.key("Enter", "Enter", 13, text="\r")
+        c.wait("!!document.querySelector('.toast.err')")
+        c.js("api = window.realApi; renderInsp()")
+        assert c.js(notes) == {"FIN-0003": "nightly backup"}
+        c.key("Enter", "Enter", 13, text="\r")
+        c.wait("!!document.querySelector('.verdicts .fp.on')")
+        assert c.js(focused) == "False positive, FIN-0003" and c.js(notes) == {}
+
+        # Enter again changes nothing: not another finding, and not the note saved with this one
+        c.key("Enter", "Enter", 13, text="\r")
+        c.js(settle)
+        assert c.js(focused) == "False positive, FIN-0003"
+        assert [(f["id"], f["verdict"], f.get("verdict_note", "")) for f in h.case.data["findings"] if f["verdict"] != "unreviewed"] \
+            == [("FIN-0003", "fp", "nightly backup")]
+        assert len(h.memory.list("approved", None)) == 1
+
+        # the review page: Enter twice on one card never approves the next one
+        c.js("S.learnScope = 'all'; go('learning'); true")
+        c.wait("document.querySelectorAll('#learn-panel [data-ref]').length === 2")
+        c.js(f"document.querySelector('[data-ref=\"M{memories[0]}\"] .btn-primary').focus(); true")
+        for _ in range(2):
+            c.key("Enter", "Enter", 13, text="\r")
+            c.js(settle)
+        assert h.memory.get(memories[0])["status"] == "approved" and h.memory.get(memories[1])["status"] == "candidate"

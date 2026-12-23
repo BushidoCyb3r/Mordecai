@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import time
+from collections import Counter
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -48,7 +49,9 @@ from .skills import BUILTIN_DIR, LEAD, SkillStore, skill_tools
 from . import attack, casefiles, compaction, emulation, handoff, huntplans, reports, service, toolspecs, vault
 from .tools import vulnscan
 from .tools.forensics import Forensics
-from .tools.registry import CURRENT_CALL, Tool, ToolExecutor, ToolRegistry, schema, wrap_output
+from .tools.registry import (CURRENT_CALL, Tool, ToolExecutor, ToolRegistry, call_digest, one_entry, schema,
+                             wrap_output)
+from .utf8 import clean, real_path
 
 EventFn = Callable[[str, dict[str, Any]], None]
 
@@ -104,7 +107,7 @@ def quoted_from(answer: str, message: str) -> bool:
     if not want:
         return False
     if len(want) < SHORT_ANSWER_CHARS:
-        bare = lambda s: re.sub(r"^\W+|\W+$", "", s)  # noqa: E731  - "No." is the answer "no"
+        bare = lambda s: re.sub(r"^\W+|(?<!\W)\W+$", "", s)  # noqa: E731  - "No." is the answer "no"
         return bool(bare(want)) and bare(want) == bare(text)
     return re.search(r"(?<!\w)" + re.escape(want) + r"(?!\w)", text) is not None
 
@@ -234,8 +237,12 @@ class _DeltaSink:
         if self.buf:
             text = "".join(self.buf)
             self.buf.clear()
-            self._emit(text=text, offset=self.offset)
-            self.offset += len(text)
+            if "\ud800" <= text[-1:] <= "\udbff":  # half an emoji: the next piece brings the other half
+                self.buf.append(text[-1])
+                text = text[:-1]
+            if text := clean(text):
+                self._emit(text=text, offset=self.offset)
+                self.offset += len(text)
 
     def discard(self) -> None:
         if self.handle:
@@ -248,15 +255,15 @@ class _DeltaSink:
             self._emit(reset=True)
 
 
-def _tool_call(tc: dict[str, Any]) -> ToolCall:
+def _tool_call(tc: dict[str, Any], error: str = "") -> ToolCall:
     """A tool call as the model made it, rebuilt from the saved assistant message."""
     fn = tc.get("function") or {}
-    raw = fn.get("arguments")
+    raw = fn.get("arguments", {})
     try:
-        args = json.loads(raw) if isinstance(raw, str) else (raw or {})
+        args = json.loads(raw) if isinstance(raw, str) else raw
     except json.JSONDecodeError as e:
         return ToolCall(str(tc.get("id", "")), str(fn.get("name", "")), {}, f"invalid JSON arguments: {e}")
-    return ToolCall(str(tc.get("id", "")), str(fn.get("name", "")), args if isinstance(args, dict) else {})
+    return ToolCall(str(tc.get("id", "")), str(fn.get("name", "")), args, error)
 
 
 TERMINAL_TOOLS = {"submit_report"}  # a call to one of these ends the agent's turn
@@ -368,7 +375,7 @@ class Agent:
     def add_user(self, text: str, task: str = "") -> None:
         """Start a turn: close any tool calls an interrupted earlier turn left open, add the message, checkpoint.
         task: the request itself when `text` holds more (memories, case state); compaction keeps it word for word."""
-        self._close_open_calls("NOT EXECUTED - the operation was interrupted before this ran")
+        self._close_open_calls("the operation was interrupted")
         self._show_fragments()
         self.messages.append({"role": "user", "content": text, "_task": task or True})
         self.terminal = None  # compact_request stays: it may have been made while subagents reflected, before this turn
@@ -388,7 +395,8 @@ class Agent:
         if i == 0 or m["role"] != "assistant" or not m.get("tool_calls"):
             return []
         answered = {x.get("tool_call_id") for x in self.messages[i + 1:]}
-        return [_tool_call(tc) for tc in m["tool_calls"] if tc.get("id") not in answered]
+        errors = m.get("_call_errors", {})
+        return [_tool_call(tc, errors.get(tc.get("id"), "")) for tc in m["tool_calls"] if tc.get("id") not in answered]
 
     def _ended_by_terminal(self) -> bool:
         """The last step ended the turn with a terminal tool (submit_report), and it has its result."""
@@ -430,10 +438,14 @@ class Agent:
         return await self._loop()
 
     async def _run_calls(self, calls: list[ToolCall], rationale: str, resumed: bool = False) -> None:
-        """Run one step's tool calls in parallel and add their results. Each result is checkpointed as it arrives."""
+        """Run one step's tool calls in parallel and add their results. Each result is checkpointed as it arrives.
+        When one raises (a checkpoint on a full disk) or the run is stopped, the others are cancelled and have ended
+        before this returns: nothing of a run goes on after its end."""
+        finished = dict(self.partial)  # before an interruption; empty in a new step
+
         async def one(c: ToolCall) -> tuple[str, bool]:
-            done = self.partial.get(c.id)
-            if done is not None:  # finished before an interruption
+            done = finished.get(c.id)
+            if done is not None:
                 return str(done[0]), bool(done[1])
             content, is_err = await self.executor.execute(c, self.name, rationale, self.tools, self.local,
                                                           self.agent_id, resumed)
@@ -441,7 +453,15 @@ class Agent:
             self.checkpoint()
             return content, is_err
 
-        results = await asyncio.gather(*[one(c) for c in calls])
+        tasks = [asyncio.ensure_future(one(c)) for c in calls]
+        try:
+            results = await asyncio.gather(*tasks)
+        except BaseException:
+            for t in tasks:
+                if not t.cancelling():  # a second cancel would cut short the cleanup the first one started
+                    t.cancel()
+            await asyncio.wait(tasks)
+            raise
         for call, (content, is_err) in zip(calls, results):
             self.messages.append({"role": "tool", "tool_call_id": call.id, "name": call.name,
                                   "content": content, "_is_error": is_err})
@@ -550,6 +570,14 @@ class Agent:
             raise RepetitionLoop(unit, "text")
         cut = resp.stop_reason in CUT_OFF and not resp.tool_calls
         if resp.tool_calls:
+            seen: set[str] = set()
+            for i, (c, tc) in enumerate(zip(resp.tool_calls, resp.assistant_message.get("tool_calls") or [])):
+                while not c.id or c.id in seen:  # some servers give two calls one id; results, approvals and a resume go by it
+                    c.id = tc["id"] = f"{c.id or 'call'}_{i}"
+                    resp.assistant_message.pop("_native", None)  # the provider's own copy has the old ids
+                seen.add(c.id)
+                if c.parse_error:  # the provider's copy uses {} for unreadable arguments
+                    resp.assistant_message.setdefault("_call_errors", {})[c.id] = c.parse_error
             self._show_fragments()
         elif cut and not last and len(self.fragments) < MAX_CONTINUES:
             self.fragments.append(CUT_MARK.sub("", resp.text))
@@ -590,8 +618,9 @@ class Agent:
 
     def _close_open_calls(self, reason: str) -> bool:
         """Give every open tool call a result, so the history stays valid: the real one when the call finished before
-        the interruption, else `reason`."""
+        the interruption, else `reason` and that nobody knows whether it ran."""
         calls = self.open_calls()
+        reason = f"NO RESULT - {reason}. It may already have run: check the state before you repeat it or say it did not happen."
         for c in calls:
             done = self.partial.get(c.id)
             content, err = (str(done[0]), bool(done[1])) if done is not None else (reason, True)
@@ -601,7 +630,7 @@ class Agent:
 
     def repair(self, reason: str = "cancelled by analyst") -> None:
         """After an interrupted turn, close any tool calls left without results so the history stays valid."""
-        self._close_open_calls(f"NOT EXECUTED - {reason}")
+        self._close_open_calls(reason)
         self._show_fragments()
         self.save()
 
@@ -733,9 +762,16 @@ class Agent:
         msgs = state.get("messages") or []
         for m in msgs:  # provider-private blocks are bound to the old prompt prefix
             m.pop("_native", None)
+            for tc in m.get("tool_calls") or []:  # JSON of its own inside the saved JSON, which was cleaned from outside
+                if not (call := _tool_call(tc)).parse_error:  # broken JSON stays: the call is refused, never run without them
+                    tc["function"]["arguments"] = json.dumps(call.arguments)
         self.messages = [self.messages[0], *msgs]
         self.usage = {**self.usage, **(state.get("usage") or {})}
         self.partial = {str(k): list(v) for k, v in (state.get("partial") or {}).items()}
+        ids = Counter(str(tc.get("id", "")) for tc in self.messages[-1].get("tool_calls") or [])
+        for cid, count in ids.items():
+            if count > 1:  # an older version saved one result for several calls
+                self.partial.pop(cid, None)
         self.terminal = state.get("terminal")
 
     def checkpoint(self) -> None:
@@ -844,6 +880,7 @@ class Harness:
         self._alias_cache: dict[str, tuple[float, list[str]]] = {}
         self.policy.target_resolver = self._resolve_target
         self.policy.gate_hook = self._gate_hook
+        self.policy.approved_before = self._approved_before
         self._agent_seq = 0
         self.op: dict[str, Any] | None = None  # the operation running now (history.operations row)
 
@@ -1033,7 +1070,23 @@ class Harness:
 
     def _statement_tool(self) -> Tool:
         """Record the analyst's answer to an agent's question as a citable statement. The answer must be quoted from
-        one of the analyst's own messages in this case, so an agent cannot put words in the analyst's mouth."""
+        one of the analyst's own messages in this case, so an agent cannot put words in the analyst's mouth. What the
+        analyst was really asked is read from the conversation; the agent's `question` is only its short form."""
+        def asked(conv_id: str, answer: dict[str, Any]) -> str:
+            if answer["data"].get("queued"):
+                return "(unknown: the analyst wrote this while the agents were still working)"
+            texts: list[str] = []
+            answered = False
+            for e in self.history.events(conv_id):
+                if e["id"] == answer["id"]:
+                    break
+                if e["kind"] == "analyst_message":
+                    answered = True
+                elif e["kind"] == "text" and e["data"].get("agent_id") == "lead" and e["data"].get("final", True):
+                    # more than one when a retrospective followed the answer: the question can be in either
+                    texts, answered = ([] if answered else texts) + [str(e["data"].get("text", ""))], False
+            return "\n\n".join(texts) or "(nothing: no finished message from Mordecai came before it)"
+
         def case_analyst_statement(question: str, answer: str, topic: str = "") -> str:
             want = " ".join(str(answer).split()).lower()
             if len(want) < 1:
@@ -1043,7 +1096,7 @@ class Harness:
                     if quoted_from(want, str(e["data"].get("text", ""))):
                         when = datetime.fromtimestamp(e["ts"], timezone.utc).isoformat()
                         sid = self.case.add_statement(question.strip(), answer.strip(), self.cfg.operator, when,
-                                                      f"EV-{e['id']}", topic.strip())
+                                                      f"EV-{e['id']}", asked(conv["id"], e), topic.strip())
                         self.audit.record("analyst_statement", id=sid, question=question[:300], answer=answer[:300],
                                           analyst_message=f"EV-{e['id']}")
                         return f"recorded {sid}: the analyst's answer from EV-{e['id']} ({when[:16]}). Cite it as [{sid}]."
@@ -1055,7 +1108,8 @@ class Harness:
         return Tool("case_analyst_statement", "Record an analyst's answer to a question (a missing "
                     "fact, a decision) as a citable statement STA-nnnn. The answer must be quoted exactly from the analyst's "
                     f"own message in this case, as whole words; one shorter than {SHORT_ANSWER_CHARS} characters must be "
-                    "the analyst's whole message (otherwise quote the sentence it is in).",
+                    "the analyst's whole message (otherwise quote the sentence it is in). question is your short form of what "
+                    "was asked; the harness records the message the analyst really answered next to it.",
                     schema({"question": S, "answer": S, "topic": S}, ["question", "answer"]), case_analyst_statement)
 
     def _register_orchestration(self) -> None:
@@ -1205,7 +1259,7 @@ class Harness:
         lines = ["## What we learned in this investigation (from the records)"]
         if mems:
             lines.append("Memories:")
-            lines += [f"- M{m['id']} ({m['kind']}, {m['status']}): {m['title']}" for m in mems]
+            lines += [one_entry(f"- M{m['id']} ({m['kind']}, {m['status']}): {m['title']}") for m in mems]
         if vers:
             lines.append("Skills:")
             lines += [f"- {v['name']} v{v['version']} for {v['expert']} ({v['status']}): {((v.get('change_note') or '').splitlines() or [''])[0][:120]}" for v in vers]
@@ -1259,13 +1313,13 @@ class Harness:
         """A case record or a subagent report as an agent reads it ('brief': cut to fit into a subagent's brief)."""
         if handoff.RECORD_ID.fullmatch(rid):
             rec = self.case.record(rid)
-            return handoff.render_record(rec, handoff.RECORD_CHARS if brief else 0) if rec else None
+            return one_entry(handoff.render_record(rec, handoff.RECORD_CHARS if brief else 0)) if rec else None
         d = self._find_report(rid)
         if not d:
             return None
-        return handoff.format_report(str(d.get("id", "")), str(d.get("title", "")), str(d.get("expert", "")), d,
-                                     details_limit=handoff.REPORT_DETAILS_CHARS if brief else 0, with_task=True,
-                                     footer=False)
+        return one_entry(handoff.format_report(str(d.get("id", "")), str(d.get("title", "")), str(d.get("expert", "")), d,
+                                               details_limit=handoff.REPORT_DETAILS_CHARS if brief else 0,
+                                               with_task=True, footer=False))
 
     def _refs_block(self, refs: Any) -> tuple[str, list[str]]:
         """The records the orchestrator referenced, copied exactly into a brief as untrusted data (agents wrote them
@@ -1360,7 +1414,7 @@ class Harness:
             if p.parts[:1] == ("artifacts",):
                 p = Path(*p.parts[1:]) if len(p.parts) > 1 else Path(".")
             p = root / p
-        rp = p.resolve()
+        rp = real_path(str(p)).resolve()
         if rp != root and not rp.is_relative_to(root):
             raise PermissionError(f"{path} is outside this case's artifacts folder")
         if not rp.exists():
@@ -1379,6 +1433,8 @@ class Harness:
                 except OSError:
                     continue
             return f"[{rel}/ in the case artifacts]\n" + ("\n".join(rows) or "(empty)")
+        if not p.is_file():  # opening a named pipe that a tool left there would never return
+            raise ValueError(f"{rel} is a pipe, socket or device, not a file: there is nothing to read in it")
         size = p.stat().st_size
         cap = max(1000, self.cfg.max_tool_result_chars - 500)  # under the spill limit, so a page is never spilled again
         if find:
@@ -1511,7 +1567,8 @@ class Harness:
             for u in skills_used or []:
                 if not (isinstance(u, dict) and u.get("name")):
                     continue
-                worked, note = bool(u.get("worked", True)), str(u.get("note", ""))[:500]
+                worked = str(u.get("worked", True)).strip().lower() not in ("false", "0", "no", "none", "")  # often sent as text
+                note = str(u.get("note", ""))[:500]
                 try:
                     self.skills.feedback(str(u["name"]), worked, note, sa.id, self._conv()["id"])
                     used.append({"name": str(u["name"]), "worked": worked, "note": note})
@@ -1556,6 +1613,21 @@ class Harness:
         if not (ref and ref.resumed):
             return None
         return next((sa for sa in reversed(list(self.subagents.values())) if sa.call == ref.key), None)
+
+    def _approved_before(self) -> str:
+        """When the call being resumed was approved before the interruption that cut it off, "" if it was not. Also when
+        the feed has its result: the operation ended before that was saved. (A subagent it had assigned carries on, so
+        nothing would run twice there.)"""
+        ref = CURRENT_CALL.get()
+        if not (ref and ref.resumed and self.op) or self._resumed_sub():
+            return ""
+        for e in reversed(self.history.events_of(self._conv()["id"], "decision")):
+            d = e["data"]
+            # events saved by older versions have no call_key
+            key = d.get("call_key") or f"{d.get('agent_id')}:{ref.call_id}:{call_digest(d['tool'], d['args'])}"
+            if key == ref.key and d["tier"] == "approve" and d["allowed"] and e["ts"] >= self.op["started"]:
+                return datetime.fromtimestamp(e["ts"], timezone.utc).strftime("%Y-%m-%d %H:%MZ")
+        return ""
 
     async def _spawn(self, expert: str, task: str, context: str = "", expected_output: str = "",
                      refs: list[str] | None = None) -> str:
@@ -1644,8 +1716,13 @@ class Harness:
         assert sa.agent
         self.op_assigned += 1
         sa.status, sa.stop_requested = "queued", False
-        sa.agent.add_user(self.executor.redactor.redact(text)[0])  # the task is saved before it waits for a slot, so a restart cannot lose it
-        return await self._drive_sub(sa, sa.agent.resume)
+        try:
+            sa.agent.add_user(self.executor.redactor.redact(text)[0])  # the task is saved before it waits for a slot, so a restart cannot lose it
+            return await self._drive_sub(sa, sa.agent.resume)
+        except Exception:
+            if sa.status in ("queued", "running"):  # its task could not be saved: it does not wait for anything
+                sa.status = "failed"
+            raise
 
     async def _drive_sub(self, sa: SubAgent, work: Callable[[], Any]) -> str:
         """Run a subagent's turn (`work`) in a parallel slot and turn its outcome into a report for the orchestrator.
@@ -1735,8 +1812,8 @@ class Harness:
             return "no subagents yet in this conversation"
         def reports(s: SubAgent) -> str:
             return "" if not s.turns else f" reports {s.id}.1" + (f"..{s.id}.{s.turns}" if s.turns > 1 else "")
-        return "\n".join(f"{s.id} {s.expert} [{s.status}]{reports(s)} task: {s.task[:200]}"
-                         + (f"\n   last: {s.last_report['summary'][:300]}" if s.last_report else "")
+        return "\n".join(one_entry(f"{s.id} {s.expert} [{s.status}]{reports(s)} task: {s.task[:200]}"
+                                   + (f"\nlast: {s.last_report['summary'][:300]}" if s.last_report else ""))
                          for s in self.subagents.values())
 
     # ---- entry points -----------------------------------------------------------------
@@ -1755,9 +1832,11 @@ class Harness:
                     for m in ag.messages:
                         m.pop("_native", None)
 
-    async def investigate(self, text: str, display: str | None = None, playbook: str = "", by: str = "") -> str:
-        """by: the signed-in dashboard user who sent it."""
+    async def investigate(self, text: str, display: str | None = None, playbook: str = "", by: str = "",
+                          queued: bool = False) -> str:
+        """by: the signed-in dashboard user who sent it. queued: written while an earlier run was still working."""
         assert self.lead
+        text, display = clean((text, display))
         self.refresh_models()
         conv = self._conv()
         shown = text if display is None else display
@@ -1766,7 +1845,8 @@ class Harness:
             title = src.splitlines()[0][:120] if src else "operation"
             self.history.rename(conv["id"], title)
             conv["title"] = title
-        self.emit("analyst_message", {"text": shown, "playbook": playbook, **({"by": by} if by else {})})
+        self.emit("analyst_message", {"text": shown, "playbook": playbook, **({"by": by} if by else {}),
+                                      **({"queued": True} if queued else {})})
         if playbook in self.policy.gate_all_playbooks:  # before the orchestrator takes any step
             self.gate_conversation(f"{playbook.replace('_', ' ')} playbook")
         if not self.case.data.get("investigation"):
@@ -1811,7 +1891,7 @@ class Harness:
         self.refresh_models()
         self.emit("retro_start", {})
         self._learn_denials()
-        verdicts = "\n".join(f"{f['id']} {f['title']}: {f['verdict']} {f.get('verdict_note', '')}"
+        verdicts = "\n".join(one_entry(f"{f['id']} {f['title']}: {f['verdict']} {f.get('verdict_note', '')}")
                              for f in self.case.data["findings"] if f["verdict"] != "unreviewed") or "(none yet)"
         conv_id = self._conv()["id"]
         usage = self.skills.conversation_usage(conv_id)
@@ -1821,16 +1901,17 @@ class Harness:
         if subs and self.cfg.orchestration.get("reflect_on_retro", True):
             async def reflect(sa: SubAgent) -> str:
                 mine = [u for u in usage if u["agent_id"] == sa.id]
-                block = "\n".join(f"- {u['name']} v{u['version']}: {u['outcome'] or 'not reported'} {u['note'] or ''}" for u in mine)
+                block = "\n".join(one_entry(f"- {u['name']} v{u['version']}: {u['outcome'] or 'not reported'} {u['note'] or ''}")
+                                  for u in mine)
                 return await self._message(sa.id, _prompt("reflect") + f"\n\n# Analyst verdicts on findings\n{verdicts}\n\n"
                                            f"# Skills you used in this operation\n{block or '(none)'}\n\n"
                                            f"# Did your procedure work?\n{self._worked(sa, mine)}")
             for sa, res in zip(subs, await asyncio.gather(*[reflect(s) for s in subs], return_exceptions=True)):
                 summary = (sa.last_report or {}).get("summary", "") if not isinstance(res, BaseException) else f"failed: {res}"
-                reflections.append(f"- {sa.id} {sa.expert}: {summary[:600]}")
+                reflections.append(one_entry(f"- {sa.id} {sa.expert}: {summary[:600]}"))
 
         usage = self.skills.conversation_usage(conv_id)
-        used = "\n".join(f"- {u['agent_id']} used {u['name']} v{u['version']}: {u['outcome'] or 'not reported'} {u['note'] or ''}"
+        used = "\n".join(one_entry(f"- {u['agent_id']} used {u['name']} v{u['version']}: {u['outcome'] or 'not reported'} {u['note'] or ''}")
                          for u in usage) or "(no skills were used)"
         weak = "\n".join(f"- {s['name']} ({s['expert']}): {s['successes']} worked / {s['failures']} failed"
                          for s in self.skills.struggling()) or "(none)"
@@ -1874,7 +1955,7 @@ class Harness:
 
     def _unreviewed_block(self, conv_id: str) -> str:
         rows = self.memory.pending(conversation_id=conv_id)[:40]
-        return "\n".join(f"- M{m['id']} ({m['kind']}) {m['title']}: {m['content'][:300]}" for m in rows) or "(none)"
+        return "\n".join(one_entry(f"- M{m['id']} ({m['kind']}) {m['title']}: {m['content'][:300]}") for m in rows) or "(none)"
 
     def _unreviewed_skills_block(self, conv_id: str) -> str:
         """The skill versions waiting for review, with the ids learning_recommend takes (approve_skill_versions)."""
@@ -1922,15 +2003,26 @@ class Harness:
                             tags=[d["tool"]], source="analyst")
         self.executor.denials.clear()
 
+    def repair_all(self, reason: str) -> None:
+        """After a run that ended part-way: every agent's open tool calls get a result and no subagent shows as running,
+        also when one of them cannot be saved (a full disk); that error is raised at the end."""
+        cut_off = [sa for sa in self.subagents.values() if sa.agent and sa.status in ("running", "queued")]
+        for sa in cut_off:
+            sa.status = "interrupted"
+        failed = None
+        for agent in (self.lead, *(sa.agent for sa in cut_off)):
+            try:
+                if agent:
+                    agent.repair(reason)
+            except Exception as e:
+                failed = e
+        if failed:
+            raise failed
+
     def budget_stop(self, why: str) -> str:
         """End the operation at its budget, cleanly: every agent's open tool calls get a result, so the conversation
         can carry on with a new message."""
-        if self.lead:
-            self.lead.repair("the run reached its budget")
-        for sa in self.subagents.values():
-            if sa.agent and sa.status in ("running", "queued"):
-                sa.status = "interrupted"
-                sa.agent.repair("the run reached its budget")
+        self.repair_all("the run reached its budget")
         used = self.budget.used() if self.budget else {}
         self.audit.record("budget_stop", reason=why, **used)
         self.op_end("stopped", f"budget: {why}")
@@ -2055,7 +2147,11 @@ class Harness:
                 if self.op:  # it could not be saved (a full disk)
                     self.op_end("failed", "the end of the run could not be saved")
         except BaseException as e:
-            self.op_end("failed", f"{type(e).__name__}: {e}")
+            try:
+                if self.op:  # not after a refused resume: the operation may be running in another process
+                    self.repair_all(f"run failed: {type(e).__name__}")
+            finally:
+                self.op_end("failed", f"{type(e).__name__}: {e}")
             raise
         self.op_end("done")
         if kind in ("investigation", "resume") and (why := self.auto_retro_due(playbook)):

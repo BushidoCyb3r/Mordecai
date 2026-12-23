@@ -27,7 +27,9 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 import time
+from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -51,6 +53,9 @@ ORG = env("VELO_ORG_ID", "")
 TIMEOUT = int(env("VELO_TIMEOUT", "600"))
 DOWNLOAD_DIR = env("VELO_DOWNLOAD_DIR", "")
 CHUNK = 4 * 1024 * 1024
+MAX_UPLOADS = 100_000  # files one download handles: far above real collections, it only protects the memory
+MAX_LISTED = 20_000  # files flow_uploads lists
+WHOLE = 20_000_000  # characters: the harness saves a long answer in the case for paging; what dumps() cuts is not in that file
 _CLIENT_RE = re.compile(r"^C\.[0-9a-f]{16}$")
 _FLOW_RE = re.compile(r"^F\.[A-Z0-9]+$")
 _HUNT_RE = re.compile(r"^H\.[A-Z0-9]+$")
@@ -89,7 +94,8 @@ def _query(stub: Any, vql: str, params: dict[str, Any] | None, max_rows: int) ->
     from pyvelociraptor import api_pb2
 
     envs = [api_pb2.VQLEnv(key=k, value=v if isinstance(v, str) else json.dumps(v)) for k, v in (params or {}).items()]
-    req = api_pb2.VQLCollectorArgs(max_wait=1, max_row=max_rows, timeout=TIMEOUT, org_id=ORG,
+    # max_row is the size of one response part, not of the answer: a very large part would exceed the message limit
+    req = api_pb2.VQLCollectorArgs(max_wait=1, max_row=min(max_rows, 1000), timeout=TIMEOUT, org_id=ORG,
                                    Query=[api_pb2.VQLRequest(Name="mordecai", VQL=vql)], env=envs)
     rows: list[dict[str, Any]] = []
     logs: list[str] = []
@@ -116,6 +122,19 @@ def _vql(vql: str, params: dict[str, Any] | None = None, max_rows: int = 1000) -
     if errs and not meaningful:
         raise RuntimeError("; ".join(errs[-5:]))
     return rows
+
+
+def _first(vql: str, params: dict[str, Any], limit: int, most: int, how: str = "") -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """The first rows of a query, with a note when it has more: a shortened answer must not read as the whole one."""
+    n = max(0, min(int(limit), most))
+    rows = _vql(f"{vql} LIMIT {n + 1}", params, n + 1)
+    how = how or f"raise limit (at most {most:,}) or narrow the request"
+    return rows[:n], {"incomplete": f"only the first {n:,} rows were read and there are more: {how}"} if len(rows) > n else {}
+
+
+def _listed(rows: list[dict[str, Any]], note: dict[str, str], size: int = 60000) -> str:
+    """The rows as a plain list, or under "rows" after the note when there are more."""
+    return dumps({**note, "rows": rows} if note else rows, size)
 
 
 def _check(pattern: re.Pattern, value: str, what: str) -> str:
@@ -148,10 +167,10 @@ def _matched(rows: list[dict[str, Any]], where_regex: str, limit: int, searched:
 
 
 def _flow_logs(client_id: str, flow_id: str, limit: int = 20) -> list[str]:
-    rows = _vql("SELECT level, message FROM flow_logs(client_id=CaClient, flow_id=CaFlow)",
-                {"CaClient": client_id, "CaFlow": flow_id}, 2000)
+    rows, note = _first("SELECT level, message FROM flow_logs(client_id=CaClient, flow_id=CaFlow)",
+                        {"CaClient": client_id, "CaFlow": flow_id}, 20000, 20000, "these are not the latest log lines")
     msgs = [f"{r.get('level', '')}: {str(r.get('message', '')).strip()}" for r in rows]
-    return [m for m in msgs if not any(n in m for n in _NOISE)][-limit:]
+    return [*note.values(), *[m for m in msgs if not any(n in m for n in _NOISE)][-limit:]]
 
 
 def _client_os(client_id: str) -> str:
@@ -192,9 +211,9 @@ def _wait(client_id: str, flow_id: str, timeout_s: int) -> dict[str, Any]:
 @tool(READ)
 def list_clients(search: str = "all", limit: int = 50) -> str:
     """Find endpoints. search uses Velociraptor syntax: 'all', 'host:ws01', 'label:servers', or a client id."""
-    return dumps(_vql("SELECT client_id, os_info.hostname AS hostname, os_info.fqdn AS fqdn, os_info.system AS os, "
-                      "os_info.release AS release, timestamp(epoch=last_seen_at / 1000000) AS last_seen, labels, "
-                      "last_ip FROM clients(search=CaSearch) LIMIT " + str(min(int(limit), 500)), {"CaSearch": search}))
+    return _listed(*_first("SELECT client_id, os_info.hostname AS hostname, os_info.fqdn AS fqdn, os_info.system AS os, "
+                           "os_info.release AS release, timestamp(epoch=last_seen_at / 1000000) AS last_seen, labels, "
+                           "last_ip FROM clients(search=CaSearch)", {"CaSearch": search}, limit, 500))
 
 
 @tool(READ)
@@ -206,25 +225,24 @@ def client_info(client_id: str) -> str:
 @tool(READ)
 def client_flows(client_id: str, limit: int = 20) -> str:
     """Recent collections on an endpoint (what has already been collected - reuse results before re-collecting)."""
-    rows = _vql("SELECT session_id AS flow_id, request.artifacts AS artifacts, state, total_collected_rows AS rows, "
-                "total_uploaded_files AS uploads, request.creator AS creator, create_time, "
-                "timestamp(epoch=create_time/1000000) AS created FROM flows(client_id=CaClient) "
-                "ORDER BY create_time DESC LIMIT " + str(min(int(limit), 200)),
-                {"CaClient": _check(_CLIENT_RE, client_id, "client_id")})
+    rows, note = _first("SELECT session_id AS flow_id, request.artifacts AS artifacts, state, total_collected_rows AS rows, "
+                        "total_uploaded_files AS uploads, request.creator AS creator, create_time, "
+                        "timestamp(epoch=create_time/1000000) AS created FROM flows(client_id=CaClient) "
+                        "ORDER BY create_time DESC", {"CaClient": _check(_CLIENT_RE, client_id, "client_id")}, limit, 200)
     for r in rows:
         r.pop("create_time", None)
-    return dumps(rows)
+    return _listed(rows, note)
 
 
 @tool(READ)
 def list_artifacts(name_regex: str = ".", type: str = "client", limit: int = 100) -> str:
     """Search available artifacts (name, short description, parameter names). type: client|server|client_event."""
-    rows = _vql("SELECT name, type, description, parameters.name AS parameters FROM artifact_definitions() "
-                "WHERE name =~ CaRegex AND type =~ CaType LIMIT " + str(min(int(limit), 300)),
-                {"CaRegex": name_regex, "CaType": f"^{re.escape(type)}$" if type else "."})
+    rows, note = _first("SELECT name, type, description, parameters.name AS parameters FROM artifact_definitions() "
+                        "WHERE name =~ CaRegex AND type =~ CaType",
+                        {"CaRegex": name_regex, "CaType": f"^{re.escape(type)}$" if type else "."}, limit, 300)
     for r in rows:
         r["description"] = (r.get("description") or "").strip().split("\n\n")[0][:300]
-    return dumps(rows)
+    return _listed(rows, note)
 
 
 @tool(READ)
@@ -250,7 +268,8 @@ def collect_artifact(client_id: str, artifact: str, parameters: dict[str, Any] |
     """Collect an artifact from ONE endpoint, e.g. Windows.System.Pslist, Windows.Network.Netstat,
     Windows.Sys.StartupItems, Linux.Sys.Pslist, Windows.Search.FileFinder (Upload_File=Y to retrieve files).
     parameters = {name: value} using the artifact's exact parameter names (see artifact_info).
-    wait=true polls until finished (up to timeout_s) and returns results; use wait=false for long collections."""
+    wait=true polls until finished (up to timeout_s) and returns results (or the last 20 client log lines when it did
+    not finish); use wait=false for long collections."""
     cid = _check(_CLIENT_RE, client_id, "client_id")
     _collectable(artifact)
     flow_id = _schedule(cid, artifact, parameters, timeout_s)
@@ -259,9 +278,10 @@ def collect_artifact(client_id: str, artifact: str, parameters: dict[str, Any] |
     st = _wait(cid, flow_id, min(timeout_s, TIMEOUT))
     out: dict[str, Any] = {"client_id": cid, "flow_id": flow_id, **st}
     if st.get("state") == "FINISHED":
-        out["results"] = _vql("SELECT * FROM source(client_id=CaClient, flow_id=CaFlow, artifact=CaArt) LIMIT "
-                              + str(min(int(max_rows), 2000)),
-                              {"CaClient": cid, "CaFlow": flow_id, "CaArt": artifact}, min(int(max_rows), 2000))
+        rows, note = _first("SELECT * FROM source(client_id=CaClient, flow_id=CaFlow, artifact=CaArt)",
+                            {"CaClient": cid, "CaFlow": flow_id, "CaArt": artifact}, max_rows, 2000,
+                            "read them with flow_results (limit, where_regex); do not collect again")
+        out.update(note, results=rows)
         if st.get("uploads"):
             out["note"] = f"{st['uploads']} file(s) uploaded - use flow_uploads / download_flow_uploads"
     else:
@@ -271,7 +291,7 @@ def collect_artifact(client_id: str, artifact: str, parameters: dict[str, Any] |
 
 @tool(READ)
 def flow_status(client_id: str, flow_id: str) -> str:
-    """State of a collection (RUNNING / FINISHED / ERROR), row and upload counts, plus the latest client logs."""
+    """State of a collection (RUNNING / FINISHED / ERROR), row and upload counts, plus the last 20 client log lines."""
     cid, fid = _check(_CLIENT_RE, client_id, "client_id"), _check(_FLOW_RE, flow_id, "flow_id")
     rows = _vql("SELECT session_id AS flow_id, state, status, total_collected_rows AS rows, total_uploaded_files AS uploads, "
                 "total_uploaded_bytes AS uploaded_bytes, request.artifacts AS artifacts, "
@@ -287,23 +307,29 @@ def flow_results(client_id: str, flow_id: str, artifact: str, limit: int = 200, 
     params = {"CaClient": _check(_CLIENT_RE, client_id, "client_id"), "CaFlow": _check(_FLOW_RE, flow_id, "flow_id"),
               "CaArt": _check(_ART_RE, artifact, "artifact")}
     if not where_regex:
-        return dumps(_vql(q + f" LIMIT {min(int(limit), 2000)}", params, min(int(limit), 2000)))
+        return _listed(*_first(q, params, limit, 2000, "raise limit (at most 2,000) or filter with where_regex"))
     return _matched(_vql(q, params, 20000), where_regex, min(int(limit), 2000), 20000)
 
 
 @tool(READ)
 def flow_uploads(client_id: str, flow_id: str) -> str:
     """Files uploaded by a collection (client path, size, server vfs_path)."""
-    return dumps(_vql("SELECT Upload.Path AS client_path, file_size, uploaded_size, vfs_path, _accessor AS accessor "
-                      "FROM uploads(client_id=CaClient, flow_id=CaFlow)",
-                      {"CaClient": _check(_CLIENT_RE, client_id, "client_id"), "CaFlow": _check(_FLOW_RE, flow_id, "flow_id")}))
+    return _listed(*_first("SELECT Upload.Path AS client_path, file_size, uploaded_size, vfs_path, _accessor AS accessor "
+                           "FROM uploads(client_id=CaClient, flow_id=CaFlow)",
+                           {"CaClient": _check(_CLIENT_RE, client_id, "client_id"), "CaFlow": _check(_FLOW_RE, flow_id, "flow_id")},
+                           MAX_LISTED, MAX_LISTED, "download_flow_uploads looks at all of them (path_regex selects)"), WHOLE)
 
 
 @contextmanager
 def _download_folder(flow: Path) -> Iterator[Path]:
     # Endpoint files may themselves be named *.part. Keep staging and the flow lock outside that namespace.
     staging = flow.with_name(f".{flow.name}.partial")
-    with open(flow.with_name(f".{flow.name}.lock"), "a") as lock:
+    lock_path = flow.with_name(f".{flow.name}.lock")
+    for p in (flow.parent, flow, staging, lock_path, flow.parents[1] / "MANIFEST.jsonl"):
+        if p.is_symlink():
+            raise ValueError(f"vault path is a link: {p}")
+    vault.ensure(flow.parent)
+    with open(lock_path, "a") as lock:
         if fcntl:
             fcntl.flock(lock, fcntl.LOCK_EX)
         with vault.writable(flow), vault.writable(staging):
@@ -315,13 +341,17 @@ def download_flow_uploads(client_id: str, flow_id: str, path_regex: str = "", ma
     """Download files a collection uploaded (memory images, triage files, binaries) into the evidence VAULT on the
     analyst workstation, verifying size and computing SHA-256 for chain of custody. Every file is stored read-only
     and non-executable; executables and scripts get a .quarantined suffix. Analyze them with local tools (they read,
-    never run, files), then register them with case_register_evidence. Needs the analyst's approval and an API
-    client with the administrator role."""
+    never run, files), then register them with case_register_evidence. Files with an error are counted in with_error
+    and come first in files. Needs the analyst's approval and an API client with the administrator role."""
     cid, fid = _check(_CLIENT_RE, client_id, "client_id"), _check(_FLOW_RE, flow_id, "flow_id")
     if not DOWNLOAD_DIR:
         raise RuntimeError("VELO_DOWNLOAD_DIR is not configured for the velociraptor connector")
-    ups = _vql("SELECT Upload.Path AS client_path, file_size, uploaded_size, vfs_path, _client_components AS cc "
-               "FROM uploads(client_id=CaClient, flow_id=CaFlow)", {"CaClient": cid, "CaFlow": fid})
+    ups, more = _first("SELECT Upload.Path AS client_path, file_size, uploaded_size, vfs_path, _client_components AS cc "
+                       "FROM uploads(client_id=CaClient, flow_id=CaFlow)", {"CaClient": cid, "CaFlow": fid}, MAX_UPLOADS, MAX_UPLOADS)
+    if more:
+        return (f"refusing: the collection has more than {MAX_UPLOADS:,} uploads, nothing was downloaded; collect a narrower set "
+                "of files, or ask the analyst to export this collection in the Velociraptor GUI")
+    in_collection = len(ups)
     if path_regex:
         ups = [ups[i] for i in saferx.matching(path_regex, [str(u.get("client_path") or "") for u in ups])]
     if not ups:
@@ -332,20 +362,25 @@ def download_flow_uploads(client_id: str, flow_id: str, path_regex: str = "", ma
     out = []
     root = vault.ensure(Path(DOWNLOAD_DIR).resolve())
     flow_dir = root / cid / fid
-    os.chmod(vault.ensure(root / cid), 0o700)
+    same_path = Counter(u["client_path"] for u in ups)
     with _download_folder(flow_dir) as staging, _stub() as stub:
+        in_vault = vault.stored_uploads(root, cid, fid)
         for u in ups:
+            upload = (u["vfs_path"], u["client_path"])
             parts = [re.sub(r"[^A-Za-z0-9._ -]", "_", c) for c in (u.get("cc") or [Path(u["client_path"]).name])
                      if c not in ("", ".", "..")]
-            dest = flow_dir / Path(*parts)
             sizes = {int(u.get("file_size") or 0), int(u.get("uploaded_size") or u.get("file_size") or 0)}  # sparse files
-            if (existing := vault.stored_copy(dest)) is not None:
+            existing = in_vault.get(upload)
+            if existing is None and same_path[u["client_path"]] == 1:  # an older record names only the endpoint path
+                existing = in_vault.get((None, u["client_path"]))
+            if existing is not None:
                 have = existing.stat().st_size
                 out.append({"client_path": u["client_path"], "local_path": str(existing), "already_in_vault": True,
                             **({} if have in sizes else {"error": f"INCOMPLETE: the stored copy has {have} bytes, expected "
                                f"{max(sizes)}. Do not analyze it: ask the analyst to move it out of the vault, then download again"})})
                 continue
-            part = staging / (hashlib.sha256(str(dest.relative_to(flow_dir)).encode()).hexdigest() + ".part")
+            uid = hashlib.sha256(u["vfs_path"].encode()).hexdigest()
+            part = staging / f"{uid}.part"
             part.unlink(missing_ok=True)
             sha, md5, off = hashlib.sha256(), hashlib.md5(usedforsecurity=False), 0  # md5: Velociraptor's id; FIPS-safe
             with vault.open_new(part) as fh:
@@ -367,9 +402,11 @@ def download_flow_uploads(client_id: str, flow_id: str, path_regex: str = "", ma
                         break
             expected = int(u.get("file_size") or 0)
             if off in sizes:
-                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest = flow_dir / Path(*parts)
+                if not vault.name_free(dest):  # even an unrecorded copy keeps its own folder
+                    dest = Path(tempfile.mkdtemp(prefix="+", dir=flow_dir)) / (parts or ["file"])[-1][-vault.NAME_MAX:]
                 os.replace(part, dest)
-                stored = vault.seal_file(dest)
+                stored = in_vault[upload] = vault.seal_file(dest)
             else:
                 stored = part
             entry = {"client_path": u["client_path"], "local_path": str(stored), "bytes": off,
@@ -377,10 +414,14 @@ def download_flow_uploads(client_id: str, flow_id: str, path_regex: str = "", ma
                      "sha256": sha.hexdigest(), "md5": md5.hexdigest(),
                      "executable_quarantined": stored.name.endswith(vault.QUARANTINE_SUFFIX),
                      **({} if off in sizes else {"error": "INCOMPLETE: do not analyze this file; download again"})}
-            vault.record(root, {"client_id": cid, "flow_id": fid, **entry})
+            vault.record(root, {"client_id": cid, "flow_id": fid, "vfs_path": u["vfs_path"], **entry})
             out.append(entry)
-    return dumps({"client_id": cid, "flow_id": fid, "vault": str(flow_dir), "files": out,
-                  "note": "stored read-only and non-executable; analyze with local tools, never run these files"})
+    out.sort(key=lambda f: "error" not in f)  # an agent sees the start of a long answer: the problems and the counts
+    bad = sum("error" in f for f in out)
+    return dumps({"client_id": cid, "flow_id": fid, "vault": str(flow_dir), "uploads_in_collection": in_collection,
+                  "selected": len(out), "stored": len(out) - bad, "with_error": bad,
+                  "note": "stored read-only and non-executable; analyze with local tools, never run these files",
+                  "files": out}, WHOLE)
 
 
 @tool(CHANGE)
@@ -440,14 +481,14 @@ def create_hunt(artifact: str, description: str, parameters: dict[str, Any] | No
 @tool(READ)
 def list_hunts(limit: int = 20, state: str = "") -> str:
     """Recent hunts with state and progress counts."""
-    rows = _vql("SELECT hunt_id, hunt_description AS description, state, start_request.artifacts AS artifacts, "
-                "stats.total_clients_scheduled AS scheduled, stats.total_clients_with_results AS with_results, "
-                "create_time, timestamp(epoch=create_time/1000000) AS created FROM hunts() "
-                "ORDER BY create_time DESC LIMIT " + str(min(int(limit), 200)))
+    rows, note = _first("SELECT hunt_id, hunt_description AS description, state, start_request.artifacts AS artifacts, "
+                        "stats.total_clients_scheduled AS scheduled, stats.total_clients_with_results AS with_results, "
+                        "create_time, timestamp(epoch=create_time/1000000) AS created FROM hunts() "
+                        "ORDER BY create_time DESC", {}, limit, 200, "raise limit (at most 200); state filters only the rows read")
     rows = [r for r in rows if not state or r.get("state") == state.upper()]
     for r in rows:
         r.pop("create_time", None)
-    return dumps(rows)
+    return _listed(rows, note)
 
 
 @tool(READ)
@@ -456,7 +497,7 @@ def hunt_results(hunt_id: str, artifact: str, limit: int = 500, where_regex: str
     params = {"CaHunt": _check(_HUNT_RE, hunt_id, "hunt_id"), "CaArt": _check(_ART_RE, artifact, "artifact")}
     q = "SELECT * FROM hunt_results(hunt_id=CaHunt, artifact=CaArt)"
     if not where_regex:
-        return dumps(_vql(q + " LIMIT " + str(min(int(limit), 5000)), params, min(int(limit), 5000)))
+        return _listed(*_first(q, params, limit, 5000, "raise limit (at most 5,000) or filter with where_regex"))
     return _matched(_vql(q, params, 50000), where_regex, min(int(limit), 5000), 50000)
 
 
@@ -505,7 +546,10 @@ def unquarantine_host(client_id: str) -> str:
 def run_server_vql(query: str, max_rows: int = 500) -> str:
     """Run arbitrary VQL on the Velociraptor SERVER. Very powerful (can collect from clients, read server files).
     Prefer the specific tools; requires analyst approval."""
-    return dumps(_vql(query, None, min(int(max_rows), 5000)))
+    n = min(int(max_rows), 5000)
+    rows = _vql(query, None, n)  # not one row more, to see if there is one: an event query would wait for it
+    return _listed(rows, {"incomplete": f"the query was stopped after {n:,} rows and may have more: if it only reads, run "
+                                        "it again with a higher max_rows (at most 5,000) or narrow it"} if len(rows) >= n else {})
 
 
 if __name__ == "__main__":

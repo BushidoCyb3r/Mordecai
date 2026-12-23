@@ -53,7 +53,7 @@ rules:
   # --- local forensics (read-only, jailed to evidence roots) -------------
   # exiftool is not here and local_run refuses it in code: its -if, -p and -config options run Perl, and it can
   # rewrite files. local_exiftool runs it with fixed, read-only arguments.
-  - {match: "local_run", tier: notify, args: {binary: [fls, icat, ils, mmls, fsstat, istat, mactime, sha256sum, ssdeep]},
+  - {match: "local_run", tier: notify, args: {binary: [fls, icat, ils, mmls, fsstat, istat, sha256sum, ssdeep]},
      note: "read-only Sleuth Kit / hashing"}
   - {match: "local_run", tier: approve, args: {binary: [olevba, pescan]},
      note: "static parsers: they read the file and print, and load no plugins; each run is approved (check which file and why)"}

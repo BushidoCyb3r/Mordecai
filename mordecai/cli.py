@@ -223,8 +223,9 @@ def _print_status(h) -> None:
                   else f"{C['y']}not on a noexec mount (scripts/install.sh --harden-vault){C['x']}")
         print(f"  forensics: {fx['path']} - {fmount}")
     _print_secret_permissions(h.cfg)
+    from . import casefiles
     drop = h.case_evidence_dir
-    n = sum(1 for p in drop.rglob("*") if p.is_file() and p.name != "README.txt")
+    n = sum(1 for p in drop.rglob("*") if p.is_file() and not casefiles.own_readme(p, drop))
     print(f"  case evidence folder: {drop} ({n} files) - drop artifacts for this case here")
     from . import rulesets
     sets, data = rulesets.sources(h.cfg.root), rulesets.data_dir(h.cfg)
@@ -729,7 +730,7 @@ def cmd_rules(args) -> int:
               + (f"scripts/install.sh --rules-from {path.name}   (or: " if kind == "rules" else "(")
               + f"mordecai {kind} import {path.name} --sha256 {sha})")
         return 0
-    done = rulesets.import_bundle(data, path, args.sha256)
+    done = rulesets.import_bundle(data, path, args.sha256, sets)
     print(f"imported {', '.join(done)} into {data}")
     return 0
 
@@ -838,7 +839,7 @@ def main(argv: list[str] | None = None) -> None:
     lt.add_argument("action", choices=["status", "fetch", "setup", "bundle", "import"])
     lt.add_argument("names", nargs="*", help="downloads (fetch, bundle), or the bundle file (bundle, import)")
     lt.add_argument("--all", action="store_true", help="fetch: every download in config/local-tools.yaml")
-    lt.add_argument("--sha256", default="", help="import: refuse the bundle unless it has this SHA-256")
+    lt.add_argument("--sha256", default="", help="import (required): the SHA-256 that `bundle` printed")
     lt.set_defaults(kind="local-tools")
     a = sub.add_parser("audit-verify", help="verify a case audit chain")
     a.add_argument("--case", required=True)

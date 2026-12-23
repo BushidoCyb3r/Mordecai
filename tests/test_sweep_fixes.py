@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import re
 import sys
 import threading
 import time
@@ -20,10 +22,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_accessibility import CHROME, Served  # noqa: E402
 from test_dashboard import H, login, make  # noqa: E402
 
-from mordecai import cli, policy, reports  # noqa: E402
+from mordecai import cli, docx, emulation, policy, reports  # noqa: E402
+from mordecai.agent import quoted_from  # noqa: E402
+from mordecai.handoff import identifiers  # noqa: E402
+from mordecai.llm.base import _TEXT_TAGS, parse_text_tool_calls  # noqa: E402
 from mordecai.memory import Memory  # noqa: E402
 from mordecai.redact import Redactor  # noqa: E402
 from mordecai.servers.common import ESClient, batch  # noqa: E402
+from mordecai.tools import vulnscan  # noqa: E402
+from mordecai.tools.registry import defang_wrapper  # noqa: E402
 
 
 BEGIN = "-----BEGIN " + "PRIVATE KEY-----"  # split, so secret scanners do not take the test text for a key
@@ -37,6 +44,26 @@ def test_redaction_time_grows_with_the_text_not_its_square(evil):
     t = time.perf_counter()
     Redactor(b"k" * 32, env=dict).redact(evil)
     assert time.perf_counter() - t < 5  # 600 KB; the quadratic patterns took minutes
+
+
+def _vuln_check(arg):
+    for pattern in vulnscan.DEFAULT_DENY["nmap"]:
+        re.search(pattern, arg, re.I)
+    vulnscan.hosts_in_args([arg], lambda host: [], "curl")
+
+
+@pytest.mark.parametrize("read, evil", [
+    (emulation._clean, "<" * 150_000), (docx.to_docx, "<!--" * 20_000),
+    (reports.values, "a." * 16_000), (reports.values, "a." * 16_000 + "@"), (reports.values, "A" * 50_000),
+    (reports.values, ":" * 40_000 + "g"), (reports._units, " " * 40_000 + "x"),
+    (identifiers, "a+" * 60_000), (defang_wrapper, "<" + " " * 70_000), (_TEXT_TAGS.findall, "<" + " " * 70_000),
+    (parse_text_tool_calls, "<tool_call>{" * 14_000), (lambda text: quoted_from("yes", text), "a" + "-" * 60_000 + "a"),
+    (_vuln_check, "a" * 45_000), (_vuln_check, "[" + "." * 40_000), (_vuln_check, "\\n" * 25_000 + "x"),
+    (_vuln_check, "--script=" * 5_500)])
+def test_time_grows_with_the_text_not_its_square(read, evil):
+    t = time.perf_counter()
+    read(evil)
+    assert time.perf_counter() - t < 1.5  # these run on the dashboard's event loop; quadratic patterns took 3 s or more
 
 
 def test_redaction_still_finds_keys_and_tokens():
@@ -221,7 +248,9 @@ def test_the_terminal_gets_no_escape_sequences_from_data(monkeypatch, capsys):
     monkeypatch.setattr("builtins.input", lambda *_: "n")
     asyncio.run(policy.cli_approver("t", {"q": evil}, evil, evil))
     out = capsys.readouterr().out.replace(cli.C["x"], "")
-    assert not policy._ESCAPES.search(out) and out.count("ok\n\tnext") == 4 and "ok\n\tnext!" in out
+    assert not policy._ESCAPES.search(out) and out.count("ok\n\tnext") == 3 and "ok\n\tnext!" in out
+    # the approver: the agent's words are marked line by line, and what will run stands after them, next to the question
+    assert 0 < out.index("ok\n  | \tnext") < out.index("\n  args : ")
 
 
 def test_the_chat_list_gets_no_escape_sequences(tmp_path, monkeypatch, capsys):
@@ -347,6 +376,34 @@ def test_case_change_that_failed_is_discarded(tmp_path):
     assert [n["text"] for n in Case(tmp_path, "C").data["notes"]] == ["saved"]
 
 
+def test_a_case_saved_with_values_of_another_type_opens(tmp_path):
+    """An earlier version saved what a model gave as it came. Such a case opens everywhere, and nothing in it is lost."""
+    from mordecai.case import Case
+    old = Case(tmp_path, "C")
+    old.add_ioc("domain", "a.example", None)
+    old.add_note(5)
+    old.add_finding(4625, "low", {"why": "x"}, "T1078", evidence=[{"row": 1}])
+    old.add_timeline_event("t", True, host=None)
+    old.register_evidence(str(old.path), 7)
+    case = Case(tmp_path, "C")
+    text, d = case.summary(), case.data
+    assert "4625 ATT&CK=T1078\n" in text and "5" in text.splitlines()[-1]
+    assert len(reports.CaseData(case, None, {})._case_items()) == 7
+    f, e = d["findings"][0], d["evidence"][0]
+    assert (f["description"], f["attack_techniques"], f["evidence"]) == ('{"why": "x"}', ["T1078"], ['{"row": 1}'])
+    assert (d["iocs"][0]["context"], d["timeline"][0]["description"], e["description"]) == ("", "true", "7")
+    assert isinstance(e["size"], int) and e["hashes"]["sha256"] and e["custody"][0]["action"] == "registered"
+
+
+def test_the_case_file_is_on_disk_before_it_replaces_the_old_one(tmp_path, monkeypatch):
+    """Without this, a power cut can leave an empty case.json, and the case no longer opens."""
+    from mordecai.case import Case
+    case, synced = Case(tmp_path, "C"), []
+    monkeypatch.setattr(os, "fsync", lambda fd: synced.append(os.fstat(fd).st_ino))
+    case.add_note("saved")
+    assert synced == [case.path.stat().st_ino]
+
+
 def test_approval_binds_report_and_automatic_context_is_redacted(tmp_path, monkeypatch):
     from mordecai.llm.base import ToolCall
     dash, _ = make(tmp_path, monkeypatch, {"lead": [("Answer", [])]})
@@ -469,7 +526,7 @@ def test_no_denial_is_learned_from_policy_text(tmp_path, monkeypatch):
     dash, _ = make(tmp_path, monkeypatch, {})
     h = dash.harness
     h.policy.allowed_targets = ["192.0.2.0/24"]
-    tool = Tool("velociraptor__cancel_flow", "", schema({}), lambda **kw: "")
+    tool = Tool("velociraptor__cancel_flow", "", schema({"host": {"type": "string"}}), lambda **kw: "")
     h.registry.add(tool)
     call = ToolCall("x", tool.name, {"host": "analyst DENIED: example"})
     out, failed = asyncio.run(h.executor.execute(call, "lead", "", [tool.spec]))

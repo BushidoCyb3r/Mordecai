@@ -334,6 +334,26 @@ def api_spec(f: Path, **over) -> str:
     return yaml.safe_dump(spec, sort_keys=False)
 
 
+def test_openapi_that_repeats_itself_without_end_is_refused(tmp_path):
+    ref = '{$ref: "#/x/b%d"}'
+    rows = "".join(f"  b{i}: [{', '.join([ref % (i - 1)] * 100)}]\n" for i in range(1, 4))
+    f = tmp_path / "openapi.yaml"
+    f.write_text(OPENAPI.replace("paths:", "x:\n  b0: [y]\n" + rows + "paths:").replace("requestBody: {", f"requestBody: {{x: {ref % 3}, "))
+    with pytest.raises(ValueError, match="too large once its .refs .* Ask the analyst for a copy with only the operations"):
+        toolspecs.openapi_operations(toolspecs.load_openapi(f))
+    merges = "".join(f"  c{i}: &c{i}\n    <<: [{', '.join([f'*c{i - 1}'] * 10)}]\n" for i in range(1, 9))
+    f.write_text(OPENAPI.replace("paths:", "x:\n  c0: &c0 {k: v}\n" + merges + "paths:"))
+    with pytest.raises(yaml.YAMLError, match="merge keys .* write the fields out"):
+        toolspecs.load_openapi(f)
+    nested = "a0: &a0 [x]\n" + "".join(f"a{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 9)}]\n" for i in range(1, 12))
+    for text in (nested + "name: *a11", "a: &a [*a]\nname: *a", "a: &a " + "x" * 9000 + "\nname: [" + "*a, " * 1200 + "]"):
+        with pytest.raises(yaml.YAMLError, match="too large once its aliases"):
+            toolspecs._yaml(text)
+    shared = toolspecs._yaml("a: &a {" + ", ".join(f"k{i}: some text" for i in range(100)) + "}\nb: [" + "*a, " * 1500 + "]")
+    assert len(shared["b"]) == 1500  # one block used by every operation of a large API is ordinary
+    assert len(toolspecs._yaml("[" + "x, " * 1_100_000 + "]")) == 1_100_000  # long without an alias: as it is
+
+
 def test_openapi_adapter(tmp_path, monkeypatch):
     import httpx
 

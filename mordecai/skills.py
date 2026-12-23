@@ -205,7 +205,7 @@ class SkillStore:
         if not body or len(body) > self.max_body:
             raise ValueError(f"body is required, at most {self.max_body} chars")
         approved = source == "analyst" or not self.require_approval
-        with self._lock:
+        with self._lock, self.db:
             s = self.db.execute("SELECT * FROM skills WHERE name=?", (name,)).fetchone()
             if s and s["expert"] != expert:
                 raise ValueError(f"skill '{name}' belongs to {s['expert']}")
@@ -230,7 +230,6 @@ class SkillStore:
                 (sid, version, description, body, change_note[:1000], author, source, case_id, conversation_id,
                  "candidate", _now()))
             vid = int(cur.lastrowid)
-            self.db.commit()
         self._audit("skill_proposed", skill=name, version=version, expert=expert, source=source, author=author)
         if approved:
             self.approve(vid, author or source, "auto-approved" if source != "analyst" else "")
@@ -240,7 +239,7 @@ class SkillStore:
         v = self.version(version_id)
         if not v or v["status"] not in ("candidate", "superseded", "approved"):
             raise ValueError(f"version {version_id} cannot be approved (status {v and v['status']})")
-        with self._lock:
+        with self._lock, self.db:
             self.db.execute("UPDATE skill_versions SET status='superseded' WHERE skill_id=? AND status='approved' AND id!=?",
                             (v["skill_id"], version_id))
             self.db.execute("UPDATE skill_versions SET status='approved', reviewed_by=?, reviewed=?, review_note=? WHERE id=?",
@@ -250,7 +249,6 @@ class SkillStore:
             self.db.execute("DELETE FROM skills_fts WHERE rowid=?", (v["skill_id"],))
             self.db.execute("INSERT INTO skills_fts(rowid, name, description, body) VALUES (?,?,?,?)",
                             (v["skill_id"], v["name"].replace("-", " "), v["description"], v["body"]))
-            self.db.commit()
         self._audit("skill_approved", skill=v["name"], version=v["version"], by=by, note=note)
         return self.version(version_id)  # type: ignore[return-value]
 
@@ -258,10 +256,9 @@ class SkillStore:
         v = self.version(version_id)
         if not v or v["status"] != "candidate":
             raise ValueError(f"version {version_id} is not awaiting review")
-        with self._lock:
+        with self._lock, self.db:
             self.db.execute("UPDATE skill_versions SET status='rejected', reviewed_by=?, reviewed=?, review_note=? WHERE id=?",
                             (by, _now(), note, version_id))
-            self.db.commit()
         self._audit("skill_rejected", skill=v["name"], version=v["version"], by=by, note=note)
 
     def rollback(self, name: str, version: int, by: str) -> dict[str, Any]:
@@ -274,9 +271,8 @@ class SkillStore:
     def set_status(self, name: str, status: str, by: str) -> bool:
         if status not in ("active", "retired"):
             raise ValueError("status must be active or retired")
-        with self._lock:
+        with self._lock, self.db:
             n = self.db.execute("UPDATE skills SET status=?, updated=? WHERE name=?", (status, _now(), name)).rowcount
-            self.db.commit()
         if n:
             self._audit("skill_status", skill=name, status=status, by=by)
         return bool(n)
@@ -286,11 +282,10 @@ class SkillStore:
         s = self.get(name)
         if not s or not s["active_version"] or s["status"] != "active":
             raise KeyError(f"no approved skill named '{name}'")
-        with self._lock:
+        with self._lock, self.db:
             self.db.execute("INSERT INTO skill_uses(skill_id, version, agent, agent_id, conversation_id, case_id, ts) "
                             "VALUES (?,?,?,?,?,?,?)", (s["id"], s["active_version"], agent, agent_id, conversation_id, case_id, _now()))
             self.db.execute("UPDATE skills SET uses = uses + 1 WHERE id=?", (s["id"],))
-            self.db.commit()
         return s
 
     def feedback(self, name: str, worked: bool, note: str, agent_id: str, conversation_id: str) -> str:
@@ -299,7 +294,7 @@ class SkillStore:
         if not s:
             raise KeyError(f"no skill named '{name}'")
         outcome = "good" if worked else "bad"
-        with self._lock:
+        with self._lock, self.db:
             u = self.db.execute("SELECT id FROM skill_uses WHERE skill_id=? AND agent_id=? AND conversation_id=? AND outcome IS NULL "
                                 "ORDER BY id DESC LIMIT 1", (s["id"], agent_id, conversation_id)).fetchone()
             if u:
@@ -311,7 +306,6 @@ class SkillStore:
                 self.db.execute("UPDATE skills SET uses = uses + 1 WHERE id=?", (s["id"],))
             self.db.execute(f"UPDATE skills SET {'successes' if worked else 'failures'} = "
                             f"{'successes' if worked else 'failures'} + 1, updated=? WHERE id=?", (_now(), s["id"]))
-            self.db.commit()
         self._audit("skill_feedback", skill=name, worked=worked, note=note[:300], agent=agent_id)
         return f"recorded: {name} {'worked' if worked else 'did not work'}"
 
@@ -320,13 +314,12 @@ class SkillStore:
         if 3 == rating:
             return 0
         outcome, col = ("good", "successes") if rating >= 4 else ("bad", "failures")
-        with self._lock:
+        with self._lock, self.db:
             rows = self.db.execute("SELECT id, skill_id FROM skill_uses WHERE conversation_id=? AND outcome IS NULL",
                                    (conversation_id,)).fetchall()
             for r in rows:
                 self.db.execute("UPDATE skill_uses SET outcome=?, note='analyst session rating' WHERE id=?", (outcome, r["id"]))
                 self.db.execute(f"UPDATE skills SET {col} = {col} + 1 WHERE id=?", (r["skill_id"],))
-            self.db.commit()
         return len(rows)
 
     def conversation_usage(self, conversation_id: str) -> list[dict[str, Any]]:

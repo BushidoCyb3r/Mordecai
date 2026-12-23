@@ -5,7 +5,8 @@ What the harness guarantees (no root needed):
   - every file is read-only and never executable (0400)
   - executables and scripts, recognized by content (PE "MZ", ELF, Mach-O, Java class, "#!" scripts) and by risky
     extensions, are stored with a ".quarantined" suffix so no file association or double-click can launch them
-  - MANIFEST.jsonl records the endpoint path, stored path, size and SHA-256 of every file
+  - MANIFEST.jsonl records the endpoint path, stored path, size and SHA-256 of every file; it, not the stored name,
+    tells which endpoint file a stored one is
   - local_run refuses to execute anything inside the evidence roots (the vault included)
 Hardening that needs root (SETUP.md): put the vault on a noexec,nosuid,nodev mount, so nothing in it can run
 even when invoked deliberately through a loader or interpreter; optionally `chattr +i` sealed folders.
@@ -22,6 +23,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 QUARANTINE_SUFFIX = ".quarantined"
+NAME_MAX = 255 - len(QUARANTINE_SUFFIX)  # the longest stored name the suffix still fits on
 EXEC_MAGIC = (b"MZ", b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe",
               b"\xca\xfe\xba\xbe", b"#!")
 RISKY_EXT = {
@@ -105,20 +107,54 @@ def open_new(path: Path):
     return os.fdopen(fd, "wb")
 
 
-def stored_copy(path: Path) -> Path | None:
-    """The file already in the vault for this name (plain or quarantined), if any."""
-    for p in (path, path.with_name(path.name + QUARANTINE_SUFFIX)):
-        if p.exists():
-            return p
-    return None
+def name_free(path: Path) -> bool:
+    """Make the folder for a new file; False when its name (plain or quarantined) is in use or cannot be used."""
+    defanged = path.with_name(path.name + QUARANTINE_SUFFIX)
+    try:
+        if path.parent.resolve() != path.parent:
+            return False
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return len(path.name) <= NAME_MAX and not os.path.lexists(path) and not os.path.lexists(defanged)
+    except (OSError, RuntimeError):  # a long name, a link loop, or a file where this path needs a folder
+        return False
+
+
+def stored_uploads(root: Path, client_id: str, flow_id: str) -> dict[tuple[str | None, str], Path]:
+    """The files of one collection that are in the vault, by (server path, endpoint path) as the manifest records them.
+    The server path is None in the records of older versions. A name used twice belongs to its last record."""
+    manifest, folder, held = Path(root) / "MANIFEST.jsonl", f"/{client_id}/{flow_id}/", {}
+    if manifest.exists():
+        with open(manifest, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    e = json.loads(line) if flow_id in line else {}
+                except ValueError:  # a line cut short by a full disk
+                    continue
+                if (e.get("client_id"), e.get("flow_id")) == (client_id, flow_id):
+                    # relative, so a vault that was moved still matches; "" for a partial download
+                    held[e["local_path"].partition(folder)[2]] = (e.get("vfs_path"), e["client_path"])
+    flow = Path(root) / client_id / flow_id
+    stored = {}
+    for rel, who in held.items():
+        p = flow / rel
+        try:
+            if p.is_relative_to(flow) and p.resolve() == p and p.is_file():
+                stored[who] = p
+        except (OSError, RuntimeError):
+            continue
+    return stored
 
 
 def record(root: Path, entry: dict[str, Any]) -> None:
     """Append one line to the vault manifest (owner-only)."""
     m = Path(root) / "MANIFEST.jsonl"
-    fd = os.open(m, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    with os.fdopen(fd, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps({"time": datetime.now(timezone.utc).isoformat(), **entry}, default=str) + "\n")
+    fd = os.open(m, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a+b") as fh:
+        if fh.seek(0, os.SEEK_END):
+            fh.seek(-1, os.SEEK_END)
+            if fh.read(1) != b"\n":  # a previous write stopped part-way through its line
+                fh.write(b"\n")
+        fh.write(json.dumps({"time": datetime.now(timezone.utc).isoformat(), **entry}, default=str).encode() + b"\n")
 
 
 def mount_of(path: Path) -> tuple[str, set[str]]:

@@ -1,11 +1,14 @@
 """Report writer: reports written from this case's data only, in the format of the analyst's own reports.
 
-Hard rule: nothing is made up. Three mechanisms enforce it:
+Hard rule: nothing is made up. Four mechanisms enforce it:
   - **Case data is the only fact source.** Every fact in a draft carries a citation to a case data item:
     the case record (FIN-, IOC-, TIM-, EVI-, NOT- ids), analyst statements (STA-, answers the analyst gave, quoted
     from their own messages), conversation events (EV-<n>: analyst messages, subagent reports, agent text, tool
     results), case files (FILE:<name>: hunt plans and results, emulation plans, vulnerability reports, authored artifacts),
     the case header (CASE) and the report's own date (NOW). Memory and skills from other cases are not sources.
+  - **An agent's own words are not evidence.** A value that only a note, an agent's message or an agent's form of a
+    question has is refused; one that rests only on a subagent's report, an agent's file, a finding without evidence or
+    the message an analyst answered is a warning, kept in the draft's Verification section.
   - **A verifier runs before a draft is saved** (report_save refuses a draft that fails it): each citation exists;
     every IP, hash, domain, URL, e-mail, path, CVE, T-code, timestamp, reference number, count and `code` value in a
     statement appears in a source it cites; no statement with such a value is uncited; nothing distinctive from the
@@ -29,8 +32,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from . import huntplans
-from .tools.registry import Tool, schema
+from . import handoff, huntplans
+from .tools.registry import Tool, one_entry, schema
 from . import xmlsafe
 
 PREFIX = "report_"
@@ -61,27 +64,36 @@ COUNT_NOUNS = (r"hosts?|systems?|machines?|users?|accounts?|alerts?|events?|conn
 _DATE = rf"(?:\d{{4}}-\d{{2}}-\d{{2}}|\d{{1,2}}\s+{_MON}\s+\d{{4}}|{_MON}\s+\d{{1,2}},?\s+\d{{4}})"
 _DATETIME = re.compile(rf"\b({_DATE})(?:T|,?\s+(?:at\s+)?)(\d{{1,2}}:\d{{2}}(?::\d{{2}}(?:\.\d+)?)?"
                        r"(?:\s?Z|[+-]\d{2}:?\d{2})?)(?![\d:])", re.I)
+_LABELS = r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
+# Drafts and examples can hold text an attacker wrote, and this runs on the dashboard's event loop: every pattern must
+# take time in proportion to the text. So email and domain also match a run that is neither, which values() leaves as is.
 PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("code", re.compile(r"`([^`\n]+)`")),
     ("url", re.compile(r"\b(?:https?|ftp)://[^\s)\]>\"'`|]+", re.I)),
-    ("email", re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")),
+    ("email", re.compile(r"\b[\w.+-]+(?:@[\w-]+(?:\.[\w-]+)+\b)?")),
     ("datetime", _DATETIME),
     ("date", re.compile(rf"\b{_DATE}\b", re.I)),
     ("ip", re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?(?![\w.]*\d)")),
-    ("ipv6", re.compile(r"(?<![\w:])(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4}(?![\w:])|(?<![\w:])[0-9a-fA-F:]*::[0-9a-fA-F:]+(?![\w:])")),
+    ("ipv6", re.compile(r"(?<![\w:])(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4}(?![\w:])|(?<![\w:])(?=[0-9a-fA-F:]+(?![\w:]))[0-9a-fA-F:]*::[0-9a-fA-F:]+")),
     ("hash", re.compile(r"\b(?:[a-fA-F0-9]{64}|[a-fA-F0-9]{40}|[a-fA-F0-9]{32})\b")),
     ("cve", re.compile(r"\bCVE-\d{4}-\d{4,7}\b", re.I)),
     ("technique", re.compile(r"\bT\d{4}(?:\.\d{3})?\b")),
     ("path", re.compile(r"\b[A-Za-z]:\\[^\s,;)\]`|]+|\bHK(?:LM|CU|U|CR|EY_[A-Z_]+)\\[^\s,;)\]`|]+|(?<![\w/])/(?:etc|var|tmp|home|usr|opt|root|bin|dev)/[^\s,;)\]`|]*")),
-    ("ref", re.compile(r"\b(?:[A-Z]{2,}[A-Z0-9]*[-_]\d{3,}(?:[-_]\d+)*|[A-Z]{2,}\d{5,})\b")),  # LAB-0001, INC0012345
+    ("ref", re.compile(r"\b(?:[A-Z]{2}[A-Z0-9]*[-_]\d{3,}(?:[-_]\d+)*|[A-Z]{2,}\d{5,})\b")),  # LAB-0001, INC0012345
     ("time", re.compile(r"(?<![\d:])\d{1,2}:\d{2}(?::\d{2})?\s?Z?(?![\d:])")),
-    ("domain", re.compile(r"\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,23}\b", re.I)),
+    ("domain", re.compile(rf"\b(?:{_LABELS}[a-z][a-z0-9-]{{1,23}}\b|{_LABELS})", re.I)),
     ("count", re.compile(rf"(?<![\w.:/#,-])(\d{{1,3}}(?:,\d{{3}})+|\d+)\s+(?:{COUNT_NOUNS})\b", re.I)),
     ("number", re.compile(r"(?<![\w.:/#-])(\d{1,3}(?:,\d{3})+|\d{2,})(?![\w/-]|:\S|\.\d)")),
 ]
 SOURCE_ID = re.compile(r"^(?:(?:FIN|IOC|TIM|EVI|NOT|STA)-\d{4,}|EV-\d+|CASE|NOW|FILE:[\w.\-]+)$", re.I)
 BRACKET = re.compile(r"\[([^\[\]\n]{1,400})\](?!\()")
-EXEMPT_SECTIONS = re.compile(r"\b(?:questions?|gaps?|sources|verification|distribution)\b", re.I)
+# Sections that need no citations, by their whole heading ("Questions / gaps" is two of them): a heading that only
+# contains such a word can stand over claims. The generated Sources and Verification are cut off before the check.
+EXEMPT_SECTIONS = {"questions", "open questions", "outstanding questions", "gaps", "known gaps", "data gaps", "coverage gaps",
+                   "collection gaps", "information gaps", "telemetry gaps", "intelligence gaps", "sources", "data sources", "distribution", "distribution list"}
+# Harness tools whose results repeat what agents wrote: records, memories, plans, drafts
+AGENT_TEXT_TOOLS = re.compile(r"(?!.*__|case_(?:register_evidence|verify_evidence|read_artifact)$)"
+                              r"(?:case|memory|skill|hunt_plan|emulation_plan|report)_")
 PHRASE = re.compile(r"\b[A-Z][a-z]+(?:[ -](?:of |the |and |de )?[A-Z][a-z]+){1,4}\b")
 LEADING = {"the", "a", "an", "during", "on", "in", "at", "this", "that", "these", "we", "our", "from", "after", "before",
            "for", "with", "by", "to", "of", "and", "as", "per", "while", "when", "since", "all", "each", "both"}
@@ -126,7 +138,7 @@ def values(text: str) -> list[tuple[str, str]]:
             v = v.strip()
             if kind == "domain" and (re.fullmatch(r"[\d.]+", v) or v.lower().startswith(("e.g", "i.e"))):
                 return m.group(0)
-            if kind == "code" and not v:
+            if kind == "code" and not v or kind == "email" and "@" not in v or kind == "domain" and v.endswith("."):
                 return m.group(0)
             out.append((kind, v))
             return " " * len(m.group(0))
@@ -142,8 +154,13 @@ def supported(kind: str, value: str, text: str, low: str, now: datetime | None =
     """Whether a source text (`low` = its lower-cased form) supports a value."""
     v = value.lower()
     if kind == "code":
-        return _norm(value) in _norm(text)
-    if kind in ("ip", "ipv6", "domain", "email", "hash", "ref", "technique", "cve"):
+        if not re.fullmatch(r"[\w.-]+", v):
+            return _norm(value) in _norm(text)
+    if kind == "code" and "." not in v:  # a short host name is in the full one: ws01, ws01.corp.example
+        return bool(re.search(rf"(?<![\w.-]){re.escape(v)}(?![\w-]|\.\d)", low))
+    if kind in ("code", "domain", "email"):
+        return bool(re.search(rf"(?<![\w.-]){re.escape(v)}(?![\w-]|\.\w)", low))
+    if kind in ("ip", "ipv6", "hash", "ref", "technique", "cve"):
         return bool(re.search(rf"(?<![\w.-]){re.escape(v)}(?![\w-])", low))
     if kind == "datetime":
         t = _timestamp(value)
@@ -281,7 +298,10 @@ class Source:
     id: str
     kind: str
     line: str     # one-line description for the index
-    text: str     # full text the verifier checks values against
+    text: str     # full text, as report_source and the dashboard show it
+    proof: str | None = None  # the part that supports a value (None: all of it); the rest is an agent's own words
+    claim: str = ""           # the part that supports a value too, but with a warning: only an agent says so
+    timestamp: str = ""       # supports dates and times only
 
 
 class CaseData:
@@ -298,8 +318,9 @@ class CaseData:
         out.append(Source("NOW", "date", f"NOW: the report's own date and time ({n.isoformat()[:16]}Z)",
                           f"{n.isoformat()} {n.date().isoformat()} {n.strftime('%d%H%MZ %b %y').upper()}"))
         for f in d.get("findings", []):
+            backed = any(item.strip() for item in f.get("evidence", [])) or f["verdict"] != "unreviewed"
             out.append(Source(f["id"], "finding", f"{f['id']} finding [{f['severity']}, verdict {f['verdict']}] {f['title']}",
-                              _render(f)))
+                              _render(f), None if backed else "", _render(f)))
         for i in d.get("iocs", []):
             out.append(Source(i["id"], "ioc", f"{i['id']} IOC {i['type']}={i['value']} ({i['confidence']})", _render(i)))
         for e in d.get("timeline", []):
@@ -308,10 +329,11 @@ class CaseData:
             out.append(Source(e["id"], "evidence", f"{e['id']} evidence {Path(e['path']).name} sha256={e['hashes']['sha256'][:16]}...",
                               _render(e)))
         for x in d.get("notes", []):
-            out.append(Source(x["id"], "note", f"{x['id']} note by {x['author']}: {x['text'][:100]}", _render(x)))
+            out.append(Source(x["id"], "note", f"{x['id']} note by {x['author']}: {x['text'][:100]}", _render(x), "", timestamp=x["ts"]))
         for s in d.get("statements", []):
-            out.append(Source(s["id"], "statement", f"{s['id']} analyst statement ({s['by']}, {s['answered_at'][:16]}): "
-                              f"{s['question'][:60]} -> {s['answer'][:80]}", _render(s)))
+            answer = {k: v for k, v in s.items() if k not in handoff.STATEMENT_LABELS}
+            out.append(Source(s["id"], "statement", f"{s['id']} analyst statement {handoff.statement_line(s)}", _render(s),
+                              _render(answer), s.get("asked", "")))
         return out
 
     def _files(self) -> list[Source]:
@@ -324,7 +346,7 @@ class CaseData:
                     continue
                 text = p.read_bytes().decode("utf-8", errors="replace")
                 out.append(Source(f"FILE:{p.name}", "file", f"FILE:{p.name} ({label}, {p.stat().st_size} bytes) "
-                                  f"{huntplans.title(p) if p.suffix == '.md' else ''}", text))
+                                  f"{huntplans.title(p) if p.suffix == '.md' else ''}", text, "", text))
         return out
 
     def _events(self) -> list[Source]:
@@ -369,21 +391,28 @@ def _event_source(e: dict[str, Any], title: str) -> Source | None:
     if e["kind"] not in EVENT_KINDS:
         return None
     d = e["data"]
+    own = told = False  # the text is an agent's own words; a subagent's report or a failed call
     when = datetime.fromtimestamp(e["ts"], timezone.utc).strftime("%Y-%m-%d %H:%MZ")
     if e["kind"] == "analyst_message":
         who, text = "analyst", str(d.get("text", ""))
     elif e["kind"] == "subagent_report":
+        told = True
         who = f"{d.get('ref') or d.get('id', '')} {d.get('expert', '')} report ({d.get('status', '')})"
         text = "\n".join([str(d.get("summary", "")), *[f"key fact: {f}" for f in d.get("key_facts") or []],
                           str(d.get("details", "")), *[f"open question: {q}" for q in d.get("open_questions") or []]])
     elif e["kind"] == "text":
+        own = True
         who, text = str(d.get("agent_id") or d.get("agent", "agent")), str(d.get("text", ""))
     else:
+        # the text of a failed call is often only what the agent asked for
+        told = str(d.get("tool", "")).startswith("subagent_") or bool(d.get("error")) or str(d.get("preview", "")).startswith("ERROR")
+        own = bool(AGENT_TEXT_TOOLS.match(str(d.get("tool", ""))))
         who, text = f"{d.get('agent_id', '')} tool {d.get('tool', '')} (result, first 800 chars)", str(d.get("preview", ""))
     if not text.strip():
         return None
     first = re.sub(r"\s+", " ", text)[:100]
-    return Source(f"EV-{e['id']}", e["kind"], f"EV-{e['id']} {when} [{title}] {who}: {first}", f"{when}\n{who}\n{text}")
+    return Source(f"EV-{e['id']}", e["kind"], f"EV-{e['id']} {when} [{title}] {who}: {first}", f"{when}\n{who}\n{text}",
+                  "" if own or told else text, text if told else "", timestamp=when)
 
 
 def _render(item: dict[str, Any]) -> str:
@@ -393,7 +422,7 @@ def _render(item: dict[str, Any]) -> str:
             v = ", ".join(str(x) for x in v)
         elif isinstance(v, dict):
             v = "; ".join(f"{a}={b}" for a, b in v.items())
-        lines.append(f"{k}: {v}")
+        lines.append(f"{handoff.STATEMENT_LABELS.get(k, k)}: {v}")
     return "\n".join(lines)
 
 
@@ -412,9 +441,16 @@ class Issue:
         return f"- line {self.line} [{self.kind}{'' if self.blocking else ', warning'}] {self.detail}\n    \"{self.text[:200]}\""
 
 
+def _exempt(heading: str) -> bool:
+    name = re.sub(r"[#*_`]", "", heading).strip().lower()
+    name = re.sub(r"^(?:(?:section|appendix|annex)\s+(?:[\d.]+|[ivxl]+|[a-z])\b[\s.:)-]*|(?:[ivxl]+|[a-z])[.)]\s+|[\d.)\s]+)", "", name)
+    name = re.sub(r"\s*\([^()]*\)$", "", re.sub(r"[\s:.]+$", "", name)).removesuffix(" for the analyst")
+    return all(part in EXEMPT_SECTIONS for part in re.split(r"\s*(?:[/&,]|\band\b)\s*", name))
+
+
 def _units(draft: str) -> list[tuple[int, str, bool, bool]]:
     """(line number, statement, exempt, is_code) - sentences, list items, table rows and code blocks. Statements in the
-    questions / gaps, sources and verification sections are exempt from the citation checks (not from leak checks)."""
+    EXEMPT_SECTIONS are exempt from the citation checks (not from leak checks)."""
     out: list[tuple[int, str, bool, bool]] = []
     exempt = False
     fence: list[str] | None = None
@@ -434,9 +470,9 @@ def _units(draft: str) -> list[tuple[int, str, bool, bool]]:
         if not line.strip():
             continue
         if re.match(r"^\s{0,3}#{1,6}\s", line):
-            exempt = bool(EXEMPT_SECTIONS.search(line))
+            exempt = _exempt(line)
             continue
-        if re.match(r"^\s*\|?\s*:?-{3,}", line):
+        if re.match(r"^\s*(?:\|\s*)?:?-{3,}", line):
             continue
         if line.lstrip().startswith("|"):
             out.append((n, line, exempt, False))
@@ -500,6 +536,7 @@ def verify(draft: str, sources: dict[str, Source], examples: list[str] | None = 
     tmpl = template.lower()
     flagged_phrases: set[str] = set()
     warned_unreviewed: set[str] = set()
+    told: dict[str, tuple[int, str, list[str]]] = {}  # sources that only an agent vouches for: where first, which values
     prev_ids: list[str] = []
     for n, unit, exempt, is_code in _units(draft):
         ids, bare = citations(unit)
@@ -530,9 +567,22 @@ def verify(draft: str, sources: dict[str, Source], examples: list[str] | None = 
                                 + " with no citation. Cite the source, or move it to Questions / gaps."))
         elif vals and known:
             for kind, v in vals:
-                ok = any(supported(kind, v, s.text, s.text.lower()) for s in known if s.id != "NOW")
-                ok = ok or (any(s.id == "NOW" for s in known) and _now_supports(kind, v, now))
-                if not ok:
+                def having(part: Callable[[Source], str]) -> str:
+                    return ", ".join(s.id for s in known if s.id != "NOW" and supported(kind, v, part(s), part(s).lower()))
+                ok = having(lambda s: s.text if s.proof is None else s.proof)
+                if not ok and kind in ("date", "time", "datetime"):
+                    ok = having(lambda s: s.timestamp)
+                if ok or (any(s.id == "NOW" for s in known) and _now_supports(kind, v, now)):
+                    continue
+                if by := having(lambda s: s.claim):
+                    told.setdefault(by, (n, unit, []))[2].append(v)
+                elif by := having(lambda s: s.text):
+                    issues.append(Issue("agent_words", True, n, unit, f"{kind} '{v}' is only in an agent's own words in {by}: "
+                                        "a note, an agent's message, a harness tool that repeats them, or an agent's form of a "
+                                        "question. That is not evidence. Cite the tool result (EV-), IOC, timeline entry, "
+                                        "evidence item, finding with evidence or analyst's answer that has it, or turn it into "
+                                        "a question."))
+                else:
                     issues.append(Issue("unsupported", True, n, unit, f"{kind} '{v}' is not in the cited source(s) "
                                         f"{', '.join(s.id for s in known)}. Cite the source that has it, correct it, or "
                                         "turn it into a question."))
@@ -543,6 +593,12 @@ def verify(draft: str, sources: dict[str, Source], examples: list[str] | None = 
                 warned_unreviewed.add(i.upper())
                 issues.append(Issue("unreviewed", False, n, unit, f"{i} has no analyst verdict yet; say it is unreviewed."))
         prev_ids = ids
+    for by, (n, unit, vs) in told.items():
+        vs = list(dict.fromkeys(vs))
+        issues.append(Issue("agent_reported", False, n, unit, f"{', '.join(vs[:8])}{f' and {len(vs) - 8} more' if len(vs) > 8 else ''}: "
+                            f"only an agent's words have it, in {by} (a subagent's report, a failed call, an agent's file, a "
+                            "finding without evidence, or the message an analyst answered: does the answer confirm it?). Cite the tool result "
+                            "or record it came from as well, or check it before the report is final."))
     return issues, cited_all
 
 
@@ -627,13 +683,13 @@ def tools(data: Callable[[], CaseData], folder: Callable[[], Path], examples_dir
             for s in g():
                 if query and query.lower() not in s.text.lower() and query.lower() not in s.line.lower():
                     continue
-                rows.append(s.line)
+                rows.append(one_entry(s.line))
         total = len(rows)
         rows = rows[-limit:] if kind == "events" or total > limit else rows
         head = (f"Case data for case {md.case.id}: {total} source(s)" + (f" matching '{query}'" if query else "")
                 + (f", showing {len(rows)}" if total > len(rows) else "")
                 + ". Cite them as [FIN-0001], [IOC-0002; TIM-0003], [EV-123], [FILE:name.md], [CASE], [NOW]; read one in full "
-                  "with report_source.")
+                  "with report_source. Notes and agents' messages are leads, not evidence: a value needs another source.")
         return head + "\n" + "\n".join(rows)
 
     def report_source(source_id: str, offset: int = 0, length: int = 30000) -> str:
@@ -673,7 +729,7 @@ def tools(data: Callable[[], CaseData], folder: Callable[[], Path], examples_dir
     def _latest(name: str, version: int = 0) -> Path | None:
         d = folder()
         slug = huntplans.slug(re.sub(r"_v\d+(\.md)?$|_final(\.md)?$", "", Path(name).name, flags=re.I), (PREFIX,))
-        vs = _versions(d, slug)
+        vs = [(v, p) for v, p in _versions(d, slug) if huntplans.regular_file(p)]
         if version:
             return next((p for v, p in vs if v == version), None)
         return vs[-1][1] if vs else None
@@ -697,7 +753,7 @@ def tools(data: Callable[[], CaseData], folder: Callable[[], Path], examples_dir
             return "NOT FINAL: the draft is not UTF-8."
         body, _, tail = text.partition(GENERATED)
         original = src.parent / huntplans.AGENT_COPY / src.name
-        if not tail or not original.is_file() or tail.rstrip() != original.read_text(encoding="utf-8").partition(GENERATED)[2].rstrip():
+        if not tail or not huntplans.regular_file(original) or tail.rstrip() != original.read_text(encoding="utf-8").partition(GENERATED)[2].rstrip():
             return "NOT FINAL: the generated sources or verification changed. Save a new draft."
         written = re.search(r"^## Verification\n\nChecked (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) against the data of case ", tail, re.M)
         stamp = _timestamp(written[1]) if written else None

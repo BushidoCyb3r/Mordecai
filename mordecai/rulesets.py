@@ -179,6 +179,19 @@ def _check_program(path: Path) -> None:
         raise ValueError(f"{path.name} is built for another CPU than this {machine()} host")
 
 
+def _program(built: Path, name: str, spec: dict[str, Any]) -> str:
+    """The path under data/ of the program the set's `bin` names ("" without one), checked and made executable."""
+    if not spec.get("bin"):
+        return ""
+    pattern = str(spec["bin"]).replace("{version}", str(spec.get("version", "")))
+    hits = sorted(p for p in built.rglob(pattern) if p.is_file())
+    if not hits:
+        raise ValueError(f"{name}: no program {pattern} in its files")
+    _check_program(hits[0])
+    os.chmod(hits[0], 0o755)
+    return (PurePosixPath(str(spec["dest"])) / hits[0].relative_to(built).as_posix()).as_posix()
+
+
 def _url(spec: dict[str, Any]) -> str:
     url = str(_for_machine(spec["url"], "download")).replace("{version}", str(spec.get("version", "")))
     if "{capa}" in url:
@@ -309,7 +322,6 @@ def fetch(data: Path, name: str, spec: dict[str, Any], transport: Any = None,
     dest = _dest(data, spec["dest"])
     data.mkdir(parents=True, exist_ok=True)
     shas: list[str] = []
-    prog = ""
     with tempfile.TemporaryDirectory(dir=data, prefix=".fetch-") as tmp:
         built = Path(tmp) / "set"
         for n, (item, url) in enumerate(zip(items, urls)):
@@ -339,14 +351,7 @@ def fetch(data: Path, name: str, spec: dict[str, Any], transport: Any = None,
             progress.note("extracting")
             if not _extract(got, fmt, into, str(item.get("strip") or ""), str(item.get("under") or "")):
                 raise ValueError(f"{url}: no files in the archive")
-        if spec.get("bin"):
-            pattern = str(spec["bin"]).replace("{version}", str(spec.get("version", "")))
-            hits = sorted(p for p in built.rglob(pattern) if p.is_file())
-            if not hits:
-                raise ValueError(f"{name}: no program {pattern} in the download")
-            _check_program(hits[0])
-            os.chmod(hits[0], 0o755)
-            prog = (PurePosixPath(str(spec["dest"])) / hits[0].relative_to(built).as_posix()).as_posix()
+        prog = _program(built, name, spec)
         _place(dest, built)
     entry = {"dest": spec["dest"], "url": urls[0] if len(urls) == 1 else urls,
              "sha256": shas[0] if len(shas) == 1 else shas, "fetched": datetime.now(timezone.utc).isoformat()[:19] + "Z",
@@ -428,34 +433,51 @@ def outdated(sets: dict[str, dict[str, Any]], transport: Any = None) -> list[str
                         out.append(f"{name}: {url} changed upstream (sha256 now {sha})")
     return out
 
-def import_bundle(data: Path, path: Path, sha256: str = "") -> list[str]:
-    """Install the sets in a bundle made by bundle() on another host. Nothing is downloaded."""
-    got = sha256_file(Path(path))
+def import_bundle(data: Path, path: Path, sha256: str = "", sets: dict[str, dict[str, Any]] | None = None) -> list[str]:
+    """Install the sets in a bundle made by bundle() on another host. Nothing is downloaded. `sets` is this host's
+    catalogue: it decides which sets come in, where they go and which file is a program, never the bundle's own list.
+    Everything is checked before the first set is placed."""
+    got, sets = sha256_file(Path(path)), sets or {}
     if sha256 and got != sha256.lower():
         raise ValueError(f"{path}: SHA-256 is {got}, not {sha256}: the file changed on the way")
+    data.mkdir(parents=True, exist_ok=True)
     with tarfile.open(path, "r:*") as tf:
+        if (size := sum(m.size for m in tf)) > shutil.disk_usage(data).free // 2:
+            raise ValueError(f"{path}: it unpacks to {size >> 20} MiB, more than half of the free disk space here: free "
+                             "some space first, or bundle fewer sets")
         member = tf.extractfile(LOCK) if LOCK in tf.getnames() else None
         entries = json.loads(member.read()) if member else None
     if not isinstance(entries, dict) or not entries:
         raise ValueError(f"{path}: not a rules bundle (no {LOCK} inside)")
-    data.mkdir(parents=True, exist_ok=True)
-    for name, entry in entries.items():
-        dest = _dest(data, entry["dest"])
-        with tempfile.TemporaryDirectory(dir=data, prefix=".import-") as tmp:
-            built = Path(tmp) / "set"
+    if unknown := [n for n, e in entries.items()
+                   if n not in sets or not isinstance(e, dict) or e.get("dest") != sets[n]["dest"]]:
+        raise ValueError(f"{path}: nothing was imported, because this host's catalogue does not list "
+                         f"{', '.join(map(repr, unknown))} (or keeps it in another place). Rule sets come in with "
+                         "`mordecai rules import`, programs with `mordecai local-tools import`. Otherwise use the "
+                         "same version of Mordecai on both hosts, add your own sets to config/rules.local.yaml (programs: "
+                         "config/local-tools.local.yaml) here too, or bundle only the sets this host knows "
+                         "(name them after the bundle's file name)")
+    for name in (n for n in entries if sets[n].get("require_sha256")):  # programs: only the bundle's own hash proves them
+        if not sha256:
+            raise ValueError(f"{path}: nothing was imported, because it brings programs ({name}) and only its SHA-256 "
+                             "shows that they are unchanged. Give it with --sha256 <hex>: `mordecai local-tools bundle` "
+                             "printed it on the host that made the bundle (sha256sum on the file there shows it again)")
+        pins = [str(_for_machine(i.get("sha256") or "", "pinned sha256")).lower() for i in _items(sets[name])]
+        if entries[name].get("sha256") != (pins[0] if len(pins) == 1 else pins):
+            raise ValueError(f"{path}: nothing was imported, because its {name} is not the download pinned here for "
+                             f"{machine()} (version or CPU differs, or it was not fetched by Mordecai). Fetch and bundle "
+                             "it with the same version of Mordecai and the same config/local-tools.local.yaml as here")
+    with tempfile.TemporaryDirectory(dir=data, prefix=".import-") as tmp:
+        for name, entry in entries.items():
+            built = Path(tmp) / name
             if not _extract(Path(path), "tar.gz", built, under=f"data/{entry['dest']}"):
                 raise ValueError(f"{path}: {name} has no files in the bundle")
-            if entry.get("bin"):  # a program: checked again here, and the only file made executable
-                try:
-                    rel = PurePosixPath(str(entry["bin"])).relative_to(PurePosixPath(str(entry["dest"])))
-                except ValueError:
-                    rel = PurePosixPath("..")
-                if ".." in rel.parts or not (built.joinpath(*rel.parts)).is_file():
-                    raise ValueError(f"{path}: {name}'s program {entry['bin']} is not in the set")
-                _check_program(built.joinpath(*rel.parts))
-                os.chmod(built.joinpath(*rel.parts), 0o755)
-            _place(dest, built)  # a one-file set (attack/enterprise-attack.json) was extracted as that file
-        entry["imported"] = datetime.now(timezone.utc).isoformat()[:19] + "Z"
+            if (prog := _program(built, name, sets[name])) != entry.get("bin", ""):
+                raise ValueError(f"{path}: nothing was imported, because {name}'s program {entry.get('bin')} is not the one "
+                                 f"this host's catalogue names ({prog or 'none'})")
+            entry["imported"] = datetime.now(timezone.utc).isoformat()[:19] + "Z"
+        for name, entry in entries.items():
+            _place(_dest(data, entry["dest"]), Path(tmp) / name)  # a one-file set was extracted as that file
     _save_lock(data, {**lock(data), **entries})
     return list(entries)
 

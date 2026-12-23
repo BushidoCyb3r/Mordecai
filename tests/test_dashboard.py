@@ -117,6 +117,37 @@ def test_login_throttle_holds_for_parallel_tries(tmp_path, monkeypatch):
     assert asyncio.run(burst()) == [401] * 10 + [429] * 10
 
 
+def test_login_throttle_and_audit_use_the_address_of_the_connection(tmp_path, monkeypatch):
+    """Over a real socket, as the server reads the headers: what a request says about its address changes nothing, and
+    this host's loopback addresses share one count."""
+    import threading
+
+    import httpx
+
+    from mordecai.web.app import make_server
+
+    dash, _ = make(tmp_path, monkeypatch, {})
+    dash.login_failures["127.0.0.1"] = [time.time()] * 9  # one try left
+    server = make_server(dash, host="127.0.0.1", port=0)
+    th = threading.Thread(target=server.run, daemon=True)
+    th.start()
+    deadline = time.time() + 30
+    while not server.started and time.time() < deadline:
+        time.sleep(0.05)
+    assert server.started
+    port = server.servers[0].sockets[0].getsockname()[1]
+    codes = []
+    for n, source in enumerate(("127.0.0.1", "127.0.0.1", "127.0.0.2")):
+        with httpx.Client(transport=httpx.HTTPTransport(local_address=source), timeout=20) as c:
+            codes.append(c.post(f"http://127.0.0.1:{port}/api/login", headers={**H, "X-Forwarded-For": f"192.0.2.{n}"},
+                                json={"token": "wrong", "username": "u", "password": "p"}).status_code)
+    server.should_exit = True
+    th.join(20)
+    assert codes == [401, 429, 429]
+    audit = (tmp_path / "cases" / "WEB-1" / "audit.jsonl").read_text()
+    assert '"client":"127.0.0.1"' in audit and "192.0.2." not in audit
+
+
 def test_investigation_with_browser_approval(tmp_path, monkeypatch):
     scripts = {
         "lead": [("Isolating ws01.", [("subagent_spawn", {"expert": "incident_responder", "task": "isolate ws01"})]),

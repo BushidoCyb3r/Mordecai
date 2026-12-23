@@ -6,7 +6,57 @@ page show the build that is running.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-23
+
+### Changed
+- `mactime` always needs approval, even with an older local policy. Options of `mactime` and the EZ tools that start programs or write files
+  outside the artifacts folder are refused.
+- Path arguments to `local_run` and extra arguments to Volatility and the EZ tools are limited to evidence and case artifacts.
+- The approval window shows first what will run: every argument in full, with hidden characters made visible. The
+  agent's own words are marked as such. The command line shows the same.
+- An import of a rules bundle takes only sets that this host's `config/rules.yaml` lists. An import of programs needs
+  the SHA-256 that `bundle` printed (`--sha256`).
+- `${VAR:-default}` in the settings also uses the default when the variable is empty.
+- In reports, an agent's own notes and messages no longer count as evidence.
+- API descriptions with YAML merge keys (`<<`), or that are very large once written out, are refused with the reason.
+
 ### Fixed
+- `local_run` checks recognized output files and folders before starting a program. It refuses existing
+  destinations and coordinates concurrent writers in the same case.
+- After a restart, a saved approval applies only to the same operation and arguments. Invalid calls stay refused.
+- When an older run has repeated call IDs, results with unique IDs are kept on resume.
+- The approval window keeps large numbers exact. An open subagent thread shows approvals as they arrive and clear.
+- A vault retry preserves files left by an interrupted save, checks that stored copies are regular files
+  and refuses linked collection folders or bookkeeping files.
+- Report checks distinguish similar identifiers, use result text for counts and warn when a finding's evidence is blank.
+- The dashboard and report tools skip links and special files when selecting reports and comparing edits.
+- A failed replacement keeps the current report or plan and its edit history even on disks without hard links.
+- Unknown arguments are refused unless a tool explicitly accepts extra arguments. Local tools that accept
+  arbitrary arguments keep working with an empty schema for those values.
+- A value of the wrong type from a model (a number for text, one value for a list) is converted when it is clear, and
+  refused otherwise. Cases that such a value had broken open again.
+- An approved action that was cut off by a crash says so when it comes up for approval again: it may already have run.
+- Results, approvals and "Waiting for your approval" appear at the right call and the right subagent, also when one tool
+  runs several times at once. Two calls with the same id in one step both run.
+- A page that fell behind reconnects by itself. Before, it could stop showing approvals until it was reloaded.
+- The open case panel shows new findings during a run. A redraw keeps your focus, your unsent verdict note and your place,
+  and nothing moves while the mouse is on one of its buttons.
+- When one of several calls at once fails, the others are stopped too, and Stop keeps working.
+- Text that is not valid UTF-8 (a file name in evidence, for example) no longer breaks a conversation or the page.
+- Evidence checks flag ambiguous file names when a written-out byte and a literal name look the same.
+- Two collected files whose names differ only in special characters are both kept in the vault.
+- Velociraptor downloads look beyond the first 1,000 files, up to 100,000 uploads and the configured size limit.
+  The answer starts with how many files there
+  are, how many are stored and which have a problem. Other Velociraptor answers say when there are more rows.
+- The evidence list shows collected files named `README.txt` or `MANIFEST.jsonl`. It leaves out only Mordecai's own.
+- Evidence readers skip named pipes. Onboarded tools' output readers skip links that lead outside the output folder.
+- Small files made to slow Mordecai down (network maps, API descriptions, reports) no longer freeze the dashboard.
+- A line break in a memory, note or record no longer makes the rest of its text look like a separate, approved entry.
+- Only rule files in the configured YARA rules folder can include other files.
+- A full disk no longer empties a report or plan that is being saved, and a failed skill proposal no longer locks the memory.
+- The sign-in limit and the audit log use the address of the connection, not one the request claims.
+- Numbered steps keep counting after sub-bullets, on the page and in Word files.
+- Steps numbered "1.1", "1.2" each start on their own line, on the page and in Word files. They ran together before.
 - Memory reviews check the version the analyst saw, including edits and bulk approvals. The command line asks
   for confirmation before promotion. Verdict lessons stay linked to their findings after edits.
 - A conversation shares its approval gate across sessions and refuses concurrent runs. Switching cases rejects

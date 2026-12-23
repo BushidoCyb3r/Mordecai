@@ -8,11 +8,15 @@ from __future__ import annotations
 import difflib
 import os
 import re
+import shutil
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+from .audit import fcntl
 from .tools.registry import Tool, schema
+from .utf8 import clean
 
 KINDS = {"plan": "hunt_plan_", "results": "hunt_results_"}
 
@@ -36,25 +40,63 @@ def slug(name: str, prefixes: tuple[str, ...] = ("hunt_plan_", "hunt_results_"))
 AGENT_COPY = ".agent"  # what the agent last saved, to tell the analyst's later edits apart
 
 
+def write_synced(path: Path, text: str) -> None:
+    """Write a file and wait until the disk has it: renamed into place after that, it is complete even after a power cut."""
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
 def write_versioned(folder: Path, filename: str, content: str) -> Path:
     """Write a file into the folder. An earlier version is kept in older/ with its timestamp, and a copy of what the
-    agent wrote goes to .agent/ so the analyst's later edits can be shown (analyst_changes) and learned from."""
+    agent wrote goes to .agent/ so the analyst's later edits can be shown (analyst_changes) and learned from.
+    A save that fails (a full disk) leaves the current file as it was."""
     folder = ensure(folder)
     path = folder / Path(filename).name
-    if path.exists():
-        older = ensure(folder / "older")
-        stamp = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        os.replace(path, older / f"{path.stem}.{stamp}{path.suffix}")
-    path.write_text(content, encoding="utf-8")
-    (ensure(folder / AGENT_COPY) / path.name).write_text(content, encoding="utf-8")
+    copy = ensure(folder / AGENT_COPY) / path.name
+    # written inside .agent/, which no list of plans or reports reads, and removed when the save fails
+    with tempfile.TemporaryDirectory(dir=copy.parent) as tmp, open(copy.parent / ".lock", "a") as lock:
+        new, new_copy = Path(tmp, "new"), Path(tmp, "copy")
+        write_synced(new, content)
+        write_synced(new_copy, content)
+        if fcntl:  # one save at a time (dashboard + CLI), so the file and its copy are from the same one
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        if path.exists():
+            older = ensure(folder / "older")
+            stamp = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            old, n = older / f"{path.stem}.{stamp}{path.suffix}", 1
+            while old.exists():  # saved more than once in that second
+                n += 1
+                old = older / f"{path.stem}.{stamp}_{n}{path.suffix}"
+            try:
+                os.link(path, old, follow_symlinks=False)  # the current file stays in place until the new one replaces it
+            except OSError:  # a file system without hard links
+                backup = Path(tmp, "backup")
+                shutil.copy2(path, backup, follow_symlinks=False)
+                os.replace(backup, old)
+        previous = Path(tmp, "previous")
+        if copy.exists():
+            os.replace(copy, previous)  # an outdated copy would show the agent's text as an edit
+        try:
+            os.replace(new, path)
+        except OSError:
+            if previous.exists():
+                os.replace(previous, copy)
+            raise
+        os.replace(new_copy, copy)
     return path
+
+
+def regular_file(path: Path) -> bool:
+    return not path.is_symlink() and path.is_file()
 
 
 def edited(path: Path) -> bool:
     """True when the file was changed after the agent saved it (by the analyst, in an editor)."""
     copy = path.parent / AGENT_COPY / path.name
     try:
-        return copy.is_file() and copy.read_bytes() != path.read_bytes()
+        return regular_file(copy) and copy.read_bytes() != path.read_bytes()
     except OSError:
         return False
 
@@ -65,7 +107,7 @@ def analyst_changes(folder: Path, name: str, max_chars: int = 30000) -> str:
     if not path:
         return f"No file named '{name}' in {folder}."
     copy = path.parent / AGENT_COPY / path.name
-    if not copy.is_file():
+    if not regular_file(copy):
         return f"{path.name}: no agent-saved copy to compare with (it was not saved by an agent)."
     old, new = copy.read_text(encoding="utf-8", errors="replace"), path.read_text(encoding="utf-8", errors="replace")
     if old == new:
@@ -110,12 +152,12 @@ def entries(folder: Path) -> list[dict]:
     """The folder's files (not older/), newest first: name, kind, title, size, mtime, path, and for plans whether
     they have been hunted (a results file with the same name exists)."""
     folder = Path(folder)
-    files = [p for p in folder.glob("*") if p.is_file() and not p.is_symlink()] if folder.exists() else []
+    files = [p for p in folder.glob("*") if regular_file(p)] if folder.exists() else []
     out = []
     for p in sorted(files, key=lambda p: p.stat().st_mtime, reverse=True):
         k = kind_of(p.name)
-        out.append({"name": p.name, "kind": k, "title": title(p) if p.suffix == ".md" else "",
-                    "size": p.stat().st_size, "mtime": p.stat().st_mtime, "path": str(p),
+        out.append({"name": clean(p.name), "kind": k, "title": title(p) if p.suffix == ".md" else "",
+                    "size": p.stat().st_size, "mtime": p.stat().st_mtime, "path": clean(str(p)),
                     "hunted": (folder / p.name.replace("hunt_plan_", "hunt_results_", 1)).exists() if k == "plan" else None,
                     "edited": edited(p)})
     return out
@@ -129,7 +171,7 @@ def find(folder: Path, name: str) -> Path | None:
         return None
     root = folder.resolve()
     for p in folder.iterdir():
-        if p.name.lower() == want and p.is_file() and not p.is_symlink() and p.resolve().parent == root:
+        if clean(p.name).lower() == want and regular_file(p) and p.resolve().parent == root:
             return p
     return None
 

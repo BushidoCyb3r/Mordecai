@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -65,6 +66,43 @@ def poll_until(c, pred, timeout=15):
 # ---------------------------------------------------------------------------
 # a restart while an approval waits: the approval comes back, and deciding it carries the operation on
 # ---------------------------------------------------------------------------
+@pytest.mark.parametrize("older_arguments", [True, False])
+def test_resumed_approval_must_match_the_operation_and_arguments(tmp_path, older_arguments):
+    from mordecai.tools.registry import Tool, call_digest, schema
+
+    dash = Dashboard(load_config(write_config(tmp_path)), "DUR-1", token="test-token")
+    h, ran = dash.harness, []
+    h.registry.add(Tool("list_items", "", schema({"tags": {"type": "array", "items": {"type": "string"}}}),
+                        lambda tags: ran.append(tags)))
+    args = {"tags": "blue"}
+    op = h.op_begin("investigation", "first")
+    h.history.approval_add({"id": "saved", "conversation_id": op["conversation_id"], "operation_id": op["id"],
+                            "call_key": "lead:c:" + call_digest("list_items", args), "tool": "list_items",
+                            "arguments": args if older_arguments else {"tags": ["blue"]},
+                            "requested": time.time(), "status": "approved_later"})
+    if not older_arguments:
+        h.op_end("done")
+        h.op_begin("investigation", "second")
+
+    if older_arguments:
+        dash.pending["saved"] = {"id": "saved", "tool": "list_items", "arguments": args}  # as the page showed it after the start
+
+    async def go():
+        task = asyncio.create_task(h.executor.execute(agent_mod.ToolCall("c", "list_items", args), "lead", "",
+                                                     h.registry.specs(), resumed=True))
+        await asyncio.sleep(0)
+        assert not ran and len(dash.pending) == 1
+        aid, = dash.pending
+        assert aid != "saved" and dash.pending[aid]["arguments"] == {"tags": ["blue"]}
+        dash.resolve(aid, False, "stop")
+        await task
+
+    try:
+        asyncio.run(go())
+    finally:
+        h.op_end("done")
+
+
 def test_pending_approval_survives_a_restart(tmp_path, monkeypatch):
     cfg = load_config(write_config(tmp_path))
     first = ScriptedBackend({
@@ -198,7 +236,8 @@ def test_end_an_interrupted_operation_then_carry_on(tmp_path, monkeypatch):
         poll_until(c, lambda st: not st["running"] and st["conversation"])
     h = dash.harness
     assert no_open_calls(h.lead.messages)
-    assert "NOT EXECUTED - the operation was interrupted and then ended" in json.dumps(h.lead.messages)
+    closed = next(m["content"] for m in h.lead.messages if m["role"] == "tool")
+    assert closed.startswith("NO RESULT - the operation was interrupted and then ended") and "It may already have run" in closed
     assert h.history.op_latest(h.conversation["id"])["status"] == "done"
 
 
@@ -371,6 +410,59 @@ def test_cli_resume_after_a_crash(tmp_path, monkeypatch):
     assert "status update" in asyncio.run(later())
 
 
+@pytest.mark.parametrize("older", [False, True])
+def test_a_call_cut_off_after_its_approval_says_so_when_it_is_asked_again(tmp_path, monkeypatch, older):
+    cfg = load_config(write_config(tmp_path))
+    asked = []
+
+    async def session(scripts, answers):
+        """Start or resume the operation; an approved action never ends, and a request without an answer is the crash."""
+        fake = ScriptedBackend(scripts)
+        monkeypatch.setattr(agent_mod, "make_backend", lambda profile: fake)
+        h = agent_mod.Harness(cfg, "CUT-1", interactive=False)
+        await h.start()
+        crash = asyncio.Event()
+
+        async def approver(tool, arguments, rationale, why):
+            asked.append(why)
+            if not answers:
+                crash.set()
+                await asyncio.sleep(3600)
+            return answers.pop(0), "", "analyst"
+
+        async def act(**kwargs):
+            await asyncio.sleep(3600)
+
+        h.policy.approver = approver
+        h.registry.tools[QUARANTINE[0]].handler = act
+        kind, work = ("resume", h.resume) if h.interrupted_operation() else ("investigation", lambda: h.investigate("isolate it"))
+        task = asyncio.create_task(h.operation(kind, work))
+        await asyncio.wait({task, stop := asyncio.create_task(crash.wait())}, timeout=15, return_when=asyncio.FIRST_COMPLETED)
+        task.cancel()
+        stop.cancel()
+        await asyncio.gather(task, stop, return_exceptions=True)
+        audit = [json.loads(line) for line in h.audit.path.read_text(encoding="utf-8").splitlines()]
+        await h.close()
+        return fake, [r["data"] for r in audit if r["event"] == "policy_decision" and r["data"]["tool"] == QUARANTINE[0]]
+
+    # two identical calls in one step: the first is approved and cut off, twice; the second was only asked for
+    asyncio.run(session({"lead": [("Contain.", [("subagent_spawn", {"expert": "incident_responder", "task": "isolate"})])],
+                         IR: [("n", [("case_add_note", {"text": "on it"})]), ("Action: quarantine", [QUARANTINE, QUARANTINE])]}, [True]))
+    with sqlite3.connect(cfg.history_db) as db:  # with a result the agent never got, or all as an older version saved it
+        if older:
+            db.execute("UPDATE events SET data=json_remove(data, '$.call_id', '$.call_key') WHERE kind IN ('decision', 'result')")
+        db.execute("INSERT INTO events (conversation_id, session, ts, kind, data) SELECT conversation_id, session, ts, 'result', "
+                   "json_object('call_id', json_extract(data, '$.call_id'), 'preview', 'done') FROM events WHERE kind='decision' ORDER BY id DESC LIMIT 1")
+    db.close()
+    asyncio.run(session({}, [True]))
+    fake, audit = asyncio.run(session({IR: []}, [False, False]))
+    assert ["] ALREADY APPROVED at " in why for why in asked] == [False, False, True, older, True, older]  # it did not say which
+    assert "It may already have run: check the result on the target before you approve it again; rule" in asked[2]
+    assert ["approved_before" in d for d in audit] == [False, True, True, older]
+    results = [m["content"] for m in fake.seen[IR][0] if m["role"] == "tool"][1:]
+    assert ["may have run then: check the state on the target" in r for r in results] == [True, older]
+
+
 # ---------------------------------------------------------------------------
 # in the browser: the restored approval and the Resume / End banner after a restart
 # ---------------------------------------------------------------------------
@@ -468,3 +560,145 @@ def test_a_run_that_cannot_be_saved_does_not_lock_the_dashboard(tmp_path, monkey
         poll_until(c, lambda st: not st["running"])
         monkeypatch.setattr(agent_cls, "save", save)
         assert c.post("/api/message", json={"text": "two"}, headers=H).status_code == 200
+
+
+def fail_the_step(monkeypatch, on_fail=lambda: None):
+    """The orchestrator's first checkpoint of a finished call finds the disk full."""
+    real, failed = agent_mod.Agent.checkpoint, []
+
+    def checkpoint(self):
+        if self.agent_id == "lead" and self.partial and not failed:
+            failed.append(True)
+            on_fail()
+            raise sqlite3.OperationalError("database or disk is full")
+        real(self)
+    monkeypatch.setattr(agent_mod.Agent, "checkpoint", checkpoint)
+
+
+@pytest.mark.parametrize("stays_full", [False, True])
+def test_a_storage_error_ends_every_subagent_and_the_page_learns_it(tmp_path, monkeypatch, stays_full):
+    class Backend(ScriptedBackend):
+        async def chat(self, messages, tools, on_delta=None):
+            while f"# Role: {NA}" in messages[0]["content"] and not dash.pending:  # reports while the other one waits
+                await asyncio.sleep(0.01)
+            return await super().chat(messages, tools, on_delta)
+
+    dash, app = dashboard(load_config(write_config(tmp_path)), monkeypatch, Backend({
+        "lead": [("Two tasks.", [("subagent_spawn", {"expert": "network_analyst", "task": "beacons"}),
+                                 ("subagent_spawn", {"expert": "incident_responder", "task": "isolate ws01"})]),
+                 ("Carried on.", [])],
+        NA: [("Checked.", [("submit_report", {"status": "completed", "summary": "no beacons"})])],
+        IR: [("Quarantine ws01.", [QUARANTINE])]}))
+    h, disk = dash.harness, {"full": False}
+    fail_the_step(monkeypatch, lambda: disk.update(full=stays_full))
+    for name in ("append", "save_agent", "op_update", "approval_update"):
+        def write(*a, _real=getattr(h.history, name), **k):
+            if disk["full"]:
+                raise sqlite3.OperationalError("database or disk is full")
+            return _real(*a, **k)
+        monkeypatch.setattr(h.history, name, write)
+    with TestClient(app) as c:
+        login(c)
+        c.post("/api/message", json={"text": "contain ws01"}, headers=H)
+        end, evs = wait_for(c, "run_end")
+        assert end["data"]["text"] == "OperationalError: database or disk is full" and not end["data"].get("stopped")
+        assert [e["kind"] for e in evs].count("run_end") == 1
+        st = poll_until(c, lambda st: not st["running"])
+        assert not st["pending"] and not {"running", "queued"} & {s["status"] for s in st["subagents"]}
+        subs = list(h.subagents.values())
+        assert len(subs) == 2 and all(sa.job is None and not sa.lock.locked() for sa in subs)
+        assert all(no_open_calls(a.messages) for a in (h.lead, *(sa.agent for sa in subs)))
+        results = [m["content"] for m in h.lead.messages if m["role"] == "tool"]
+        assert "no beacons" in results[0]  # a call that had finished keeps its result
+        conv = h.conversation["id"]
+        if not stays_full:
+            assert h.history.op_latest(conv)["status"] == "failed" and h.history.approvals(conv, ("cancelled",))
+        disk["full"] = False
+        assert c.post("/api/message", json={"text": "carry on"}, headers=H).status_code == 200
+        poll_until(c, lambda st: not st["running"])
+        assert h.history.op_latest(conv)["status"] == "done" and not h.history.approvals(conv, ("pending",))
+
+
+def test_a_subagent_whose_task_cannot_be_saved_does_not_show_as_waiting(tmp_path, monkeypatch):
+    fake = ScriptedBackend({"lead": [("One.", [("subagent_spawn", {"expert": "network_analyst", "task": "beacons"})]),
+                                     ("Could not start it.", [])]})
+    monkeypatch.setattr(agent_mod, "make_backend", lambda profile: fake)
+    real = agent_mod.Agent.add_user
+
+    def add_user(self, *a, **k):
+        if self.agent_id != "lead":
+            raise sqlite3.OperationalError("database or disk is full")
+        real(self, *a, **k)
+    monkeypatch.setattr(agent_mod.Agent, "add_user", add_user)
+
+    async def go():
+        h = agent_mod.Harness(load_config(write_config(tmp_path)), "CLI-3", interactive=False)
+        await h.start()
+        try:
+            assert "Could not start it." in await h.operation("investigation", lambda: h.investigate("go"), "investigation")
+            assert [sa.status for sa in h.subagents.values()] == ["failed"]
+        finally:
+            await h.close()
+
+    asyncio.run(go())
+
+
+def test_a_storage_error_in_the_cli_leaves_no_subagent_at_work(tmp_path, monkeypatch):
+    fake = HangingBackend({"lead": [("Two.", [("subagent_spawn", {"expert": "endpoint_analyst", "task": "ws01"}),
+                                              ("subagent_spawn", {"expert": "network_analyst", "task": "beacons"})])]}, EA)
+    monkeypatch.setattr(agent_mod, "make_backend", lambda profile: fake)
+    fail_the_step(monkeypatch)
+
+    async def go():
+        h = agent_mod.Harness(load_config(write_config(tmp_path)), "CLI-2", interactive=False)
+        await h.start()
+        try:
+            with pytest.raises(sqlite3.OperationalError):
+                await asyncio.wait_for(h.operation("investigation", lambda: h.investigate("go"), "investigation"), 20)
+            assert [sa.status for sa in h.subagents.values()] == ["interrupted", "completed"]
+            assert all(sa.job is None and no_open_calls(sa.agent.messages) for sa in h.subagents.values())
+            assert no_open_calls(h.lead.messages)
+        finally:
+            await h.close()
+
+    asyncio.run(go())
+
+
+def test_nan_from_a_model_and_half_an_emoji_pasted_do_not_close_the_page(tmp_path, monkeypatch):
+    """Neither can be sent to a browser: they are saved as text, and records an older version saved as they came open too."""
+    cfg = load_config(write_config(tmp_path))
+    ioc = {"type": "other", "value": float("nan"), "context": "score"}
+    backend = ScriptedBackend({"lead": [("Noting it.", [("case_add_ioc", ioc)]), ("Noted.", [])]})
+
+    def opened(c):
+        assert login(c).status_code == 200
+        r = [c.get(u) for u in ("/api/state", "/api/events/poll?after=0", "/api/audit")]
+        assert [x.status_code for x in r] == [200] * 3, [x.text[:200] for x in r]
+        return r[0].json(), r[1].json()
+
+    dash, app = dashboard(cfg, monkeypatch, backend)
+    with TestClient(app) as c:
+        assert login(c).status_code == 200
+        assert c.post("/api/message", content=b'{"text": "look \\ud83d"}', headers=H).status_code == 200
+        deadline = time.time() + 15
+        while dash.running() and time.time() < deadline:
+            time.sleep(0.05)
+        st, evs = opened(c)
+        assert st["case"]["iocs"][0]["value"] == "nan" and not st["running"]
+        assert next(e for e in evs if e["kind"] == "analyst_message")["data"]["text"] == "look \\ud83d"
+        note = b'{"kind": "feedback", "title": "scores", "content": "half \\ud83d"}'
+        assert c.post("/api/remember", content=note, headers=H).status_code == 200  # anything else the page sends
+
+    case_json = dash.harness.case.path
+    case_json.write_text(case_json.read_text().replace('"nan"', "NaN").replace("\\\\ud83d", "\\ud83d"))
+    with sqlite3.connect(cfg.history_db) as db:  # the arguments of a call are JSON of their own inside the saved state
+        db.execute("""UPDATE events SET data=replace(replace(data, '"nan"', 'NaN'), '\\\\ud83d', '\\ud83d')""")
+        db.execute("""UPDATE agent_states SET state=replace(replace(state, '\\"nan\\"', 'NaN'), '\\\\ud83d', '\\ud83d')""")
+    db.close()
+    dash, app = dashboard(cfg, monkeypatch, backend)
+    with TestClient(app) as c:
+        st, _ = opened(c)
+        assert st["case"]["iocs"][0]["value"] == "nan" and st["case"]["investigation"] == "look \\ud83d"
+        messages = dash.harness.lead.messages
+        assert "NaN" not in json.dumps(messages) and len(messages) == 5
+        json.dumps(messages, ensure_ascii=False, allow_nan=False).encode()

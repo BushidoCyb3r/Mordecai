@@ -27,6 +27,7 @@ not answer becomes a question, asked in the same report.
 - `report_sources(kind="case")`, then `kind="files"`, then `kind="events"` (use `query` to narrow it).
 - Read in full (`report_source`) everything you will rely on: findings, timeline, IOCs, evidence, statements,
   subagent reports, hunt and emulation results.
+- Notes and agents' messages are leads, not evidence: find the tool result or record behind them and cite that.
 - Note conflicts between sources (different times or counts for the same thing): they become questions.
 
 ## 4. Draft

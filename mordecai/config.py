@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import logging
 import os
 import re
 from dataclasses import dataclass, field
@@ -21,7 +22,7 @@ _ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 
 def _expand(value: Any) -> Any:
     if isinstance(value, str):
-        return _ENV_RE.sub(lambda m: os.environ.get(m.group(1), m.group(2) or ""), value)
+        return _ENV_RE.sub(lambda m: os.environ.get(m.group(1)) or m.group(2) or "", value)
     if isinstance(value, list):
         return [_expand(v) for v in value]
     if isinstance(value, dict):
@@ -337,8 +338,15 @@ def load_config(path: str | Path) -> HarnessConfig:
                 forensics[setting] = prog
         elif "/" not in str(bins.get(name) or ""):
             bins[name] = prog
+    from .rulesets import sources  # here: rulesets imports this module
+    try:
+        listed = sources(root, "local-tools") if fetched_sets else {}
+    except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError) as e:  # these programs are optional: start without
+        listed = {}
+        logging.getLogger("mordecai.config").warning("fetched local tools are not used: a mistake in config/local-tools*.yaml: %s", e)
     for name, entry in (fetched_sets if isinstance(fetched_sets, dict) else {}).items():
-        if isinstance(entry, dict) and entry.get("bin") and not bins.get(name) and (data / entry["bin"]).is_file():
+        if (isinstance(entry, dict) and entry.get("bin") and not bins.get(name) and (data / entry["bin"]).is_file()
+                and name in listed):  # only a program the catalogue lists, whatever the lock says
             bins[name] = str(data / entry["bin"])
     if not bins.get("chainsaw_mapping") and (mapping := data / "tools/chainsaw/mappings/sigma-event-logs-all.yml").is_file():
         bins["chainsaw_mapping"] = str(mapping)

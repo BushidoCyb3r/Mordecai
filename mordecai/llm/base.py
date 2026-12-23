@@ -14,6 +14,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, Protocol
 
+from ..utf8 import clean
+
 # Streaming sink: called with each new piece of visible assistant text as it is generated, or with None when the
 # provider restarted the response (a retry after a dropped stream) and the text so far must be discarded.
 DeltaFn = Callable[[Optional[str]], None]
@@ -26,6 +28,13 @@ class ToolCall:
     arguments: dict[str, Any]
     parse_error: str = ""
 
+    def __post_init__(self) -> None:
+        self.id, self.name, self.arguments = clean((self.id, self.name, self.arguments))
+        if self.arguments is None:  # how some servers send a call without arguments
+            self.arguments = {}
+        if not isinstance(self.arguments, dict):
+            self.arguments, self.parse_error = {}, "the arguments are not a JSON object"
+
 
 @dataclass
 class LLMResponse:
@@ -34,6 +43,9 @@ class LLMResponse:
     assistant_message: dict[str, Any]  # append this to history verbatim
     stop_reason: str = ""
     usage: dict[str, int] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.text, self.assistant_message = clean((self.text, self.assistant_message))
 
 
 @dataclass
@@ -59,7 +71,8 @@ class LLMBackend(Protocol):
 # Uses the Hermes-style <tool_call>{json}</tool_call> convention that most open
 # models are trained on.
 # ---------------------------------------------------------------------------
-_TOOL_CALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
+# the second form is a call that never ends: matched to the end of the text, so that it is read only once
+_TOOL_CALL_RE = re.compile(r"<tool_call>\s*(?:(\{.*?\})\s*</tool_call>|\{.*)", re.S)
 
 
 class RepetitionLoop(Exception):
@@ -67,7 +80,7 @@ class RepetitionLoop(Exception):
 
     def __init__(self, unit: str, where: str = "text"):
         super().__init__(f"model output keeps repeating {unit[:60]!r} ({where})")
-        self.unit = unit
+        self.unit = clean(unit)
         self.where = where
 
 
@@ -162,18 +175,20 @@ def text_tools_prompt(tools: list[ToolSpec]) -> str:
 def parse_text_tool_calls(text: str) -> tuple[str, list[ToolCall]]:
     calls: list[ToolCall] = []
     for m in _TOOL_CALL_RE.finditer(text or ""):
+        if not m.group(1):
+            break
         cid = "call_" + uuid.uuid4().hex[:12]
         try:
             obj = json.loads(m.group(1))
-            calls.append(ToolCall(cid, str(obj.get("name", "")), obj.get("arguments") or {}))
+            calls.append(ToolCall(cid, str(obj.get("name", "")), obj.get("arguments", {})))
         except json.JSONDecodeError as e:
             calls.append(ToolCall(cid, "invalid", {}, parse_error=f"invalid tool call JSON: {e}"))
-    clean = _TOOL_CALL_RE.sub("", text or "").strip()
+    clean = _TOOL_CALL_RE.sub(lambda m: "" if m.group(1) else m.group(0), text or "").strip()
     return clean, calls
 
 
 # text mode's own tags inside a tool result, in any case or spacing ("</tool_response>", "< TOOL_CALL"): escaped
-_TEXT_TAGS = re.compile(r"<(?=\s*/?\s*(?:tool_response|tool_call)\b)", re.I)
+_TEXT_TAGS = re.compile(r"<(?=\s*(?:/\s*)?(?:tool_response|tool_call)\b)", re.I)
 
 
 def to_text_mode(messages: list[dict[str, Any]], tools: list[ToolSpec]) -> list[dict[str, Any]]:

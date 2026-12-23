@@ -38,6 +38,10 @@ RECORD_KIND = {"FIN": "finding", "IOC": "IOC", "TIM": "timeline event", "EVI": "
 RECORD_ID = re.compile(r"(FIN|IOC|TIM|EVI|NOT|STA)-\d{4,}")
 REPORT_ID = re.compile(r"(SA-\d{3,})(?:\.(\d+))?")  # SA-003 = its latest report, SA-003.2 = its second
 
+# What an agent wrote into an analyst statement, and what the harness recorded next to it, as every reader sees them
+STATEMENT_LABELS = {"question": "question, in the agent's words", "topic": "topic, in the agent's words",
+                    "asked": "message the analyst answered"}
+
 # Common top-level domains. File extensions that are also country codes (.md .py .sh .pl .zip .mov .rs ...) are left
 # out on purpose: a file name is far more likely than a domain in an analyst's report.
 _TLDS = ("com|net|org|info|biz|io|co|me|tv|cc|ws|xyz|top|site|online|club|app|dev|cloud|live|shop|pro|icu|vip|buzz|"
@@ -51,7 +55,7 @@ _IDENT = re.compile(
     r"|(?P<hash>[0-9a-fA-F]{64}|[0-9a-fA-F]{40}|[0-9a-fA-F]{32})"
     r"|(?P<time>\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)"
     r"|(?P<url>(?:https?|ftp)://[^\s<>\"'`)\]]+)"
-    r"|(?P<email>[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)"
+    r"|(?P<email>[\w.+-]{1,254}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)"
     r"|(?P<mac>(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2})"
     r"|(?P<v4>(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?(?::\d{1,5})?)"
     r"|(?P<v6>[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?:/\d{1,3})?)"
@@ -191,19 +195,25 @@ def render_record(rec: dict[str, Any], limit: int = 0) -> str:
         if k == "custody" and isinstance(v, list):
             v = v[-1]
             k = "last custody entry"
-        fields.append(f"{k}: {_value(v)}")
+        fields.append(f"{STATEMENT_LABELS.get(k, k)}: {_value(v)}")
     text = f"{rid} ({RECORD_KIND.get(rid[:3], 'record')}) " + "; ".join(fields)
     if limit and len(text) > limit:
         text = _cut(text, limit) + f" [... case_get([\"{rid}\"]) shows the rest]"
     return text
 
 
+def statement_line(s: dict[str, Any]) -> str:
+    """An analyst's answer in one line, with the end of the message it answers: a question is usually asked there."""
+    asked = " ".join(s.get("asked", "(not recorded by the version that saved this)").split())
+    return (f"({s['by']}, {s['answered_at'][:16]}): \"{s['answer'][:120]}\" | answers: {'...' * (len(asked) > 160)}{asked[-160:]}"
+            f" | the question in the agent's words: {s['question'][:80]}")
+
+
 def parse_refs(refs: Any) -> list[str]:
     """Clean, de-duplicated, upper-case ids, in the order given."""
     out: list[str] = []
-    items = refs if isinstance(refs, list) else re.split(r"[\s,;]+", refs) if isinstance(refs, str) else []
-    for r in items:
-        rid = str(r).strip().strip("[]\"'").upper()
+    for r in re.split(r"[\s,;]+", " ".join(map(str, refs if isinstance(refs, list) else [refs or ""]))):
+        rid = r.strip().strip("[]\"'").upper()
         if rid and rid not in out:
             out.append(rid)
     return out

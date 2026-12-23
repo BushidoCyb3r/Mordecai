@@ -115,7 +115,9 @@ class OpenAIResponsesBackend(OpenAICompatBackend):
         for o in output:
             if o["type"] == "function_call":
                 try:
-                    calls.append(ToolCall(o["call_id"], o["name"], json.loads(o["arguments"] or "{}")))
+                    raw = o["arguments"]
+                    args = json.loads(raw or "{}") if isinstance(raw, str) else raw
+                    calls.append(ToolCall(o["call_id"], o["name"], args))
                 except json.JSONDecodeError as e:
                     calls.append(ToolCall(o["call_id"], o["name"], {}, f"invalid JSON arguments: {e}"))
         assistant: dict[str, Any] = {"role": "assistant", "content": text or None, "_native": output}

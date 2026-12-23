@@ -170,7 +170,7 @@ def test_agent_models_api(tmp_path, monkeypatch):
 
 # ---- config/.env: read at startup and re-read while running ------------------------------------------------
 from mordecai import agent as agent_mod, editors  # noqa: E402
-from mordecai.config import EnvFile, parse_env_file  # noqa: E402
+from mordecai.config import EnvFile, _expand, parse_env_file  # noqa: E402
 from mordecai.web.app import Dashboard, create_app  # noqa: E402
 
 
@@ -191,6 +191,26 @@ def test_parse_env_file(tmp_path):
                  "E=\"has spaces # not a comment\"\nF='single'\nG=x#y\n  H=indented\nnot a line\nI=\n")
     assert parse_env_file(p) == {"A": "1", "B": "two", "C": "", "D": "/etc/ca.crt", "E": "has spaces # not a comment",
                                  "F": "single", "G": "x#y", "H": "indented", "I": ""}
+
+
+def test_an_empty_setting_uses_the_default(tmp_path, monkeypatch):
+    forget(monkeypatch, "MORDECAI_T_UNSET")
+    monkeypatch.setenv("MORDECAI_T_EMPTY", "")
+    monkeypatch.setenv("MORDECAI_T_SET", "mine")
+    assert _expand(["${MORDECAI_T_%s:-default}" % k for k in ("UNSET", "EMPTY", "SET")]) == ["default", "default", "mine"]
+    assert _expand(["${MORDECAI_T_%s}" % k for k in ("UNSET", "EMPTY", "SET")]) == ["", "", "mine"]
+    # the shipped files as they are, with one key filled in and no operator
+    cfg_path = shipped(tmp_path, monkeypatch)
+    shutil.copy(ROOT / "config" / "harness.yaml", cfg_path)
+    env = (ROOT / "config" / "env.example").read_text(encoding="utf-8")
+    env = env.replace("OPENAI_API_KEY=\n", "OPENAI_API_KEY=dummy\n").replace("MORDECAI_OPERATOR=jdoe", "MORDECAI_OPERATOR=")
+    (tmp_path / ".env").write_text(env, encoding="utf-8")
+    forget(monkeypatch, *parse_env_file(tmp_path / ".env"))
+    monkeypatch.setenv("USER", "login-name")
+    cfg = load_config(cfg_path)
+    assert {n: p.model for n, p in cfg.models.items() if p.public()["ready"]} == {
+        "chatgpt-astra": "gpt-6.3-astra", "chatgpt": "gpt-6.2-sol", "chatgpt-luna": "gpt-6-luna"}
+    assert cfg.policy_path == tmp_path / "policy.yaml" and cfg.operator == "analyst"
 
 
 def test_env_file_load_and_refresh(tmp_path, monkeypatch):

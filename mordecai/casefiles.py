@@ -25,7 +25,7 @@ README = """CASE EVIDENCE FOLDER - drop artifacts for this investigation here (a
 The harness reads these files (forensic tools, YARA, capa...) and never runs them. Do not edit evidence after dropping
 it: the team hashes and registers each item (chain of custody) before analysis. Malware samples are fine here.
 Files pulled from endpoints by Velociraptor land separately, in the evidence vault (evidence/vault/).
-"""
+""".format(subs="\n".join(f"  {k + '/':9s} {v}" for k, v in SUBFOLDERS.items()))
 
 # (offset, magic, type) - checked in order; first match wins
 _MAGIC: list[tuple[int, bytes, str]] = [
@@ -101,10 +101,20 @@ def ensure_case_folder(forensics_dir: Path, case_id: str) -> Path:
             os.chmod(folder / sub, 0o750)
     readme = folder / "README.txt"
     if not readme.exists():
-        readme.write_text(README.format(subs="\n".join(f"  {k + '/':9s} {v}" for k, v in SUBFOLDERS.items())),
-                          encoding="utf-8")
+        readme.write_text(README, encoding="utf-8")
         os.chmod(readme, 0o440)
     return folder
+
+
+def own_readme(p: Path, folder: Path) -> bool:
+    """Whether p is the README.txt that ensure_case_folder wrote. With any other text it is the analyst's: evidence."""
+    if p != folder / "README.txt":
+        return False
+    try:
+        with open(p, "rb") as fh:
+            return fh.read(len(README) + 1) == README.encode()
+    except OSError:  # not known to be ours: listed, as unreadable
+        return False
 
 
 def detect_type(path: Path) -> str:
@@ -147,13 +157,17 @@ def inventory(case_folder: Path, vault_dir: Path | None, registered: set[str], i
     lines: list[str] = []
     count = 0
     sections = [("Case evidence folder (dropped by the analyst)", Path(case_folder))]
+    own: set[Path] = set()
     if include_vault and vault_dir:
-        sections.append(("Evidence vault (pulled from endpoints by Velociraptor)", Path(vault_dir) / "velociraptor"))
+        velo = Path(vault_dir) / "velociraptor"
+        sections.append(("Evidence vault (pulled from endpoints by Velociraptor)", velo))
+        # what vault.ensure (the download folder and each client's folder) and vault.record write
+        own = {velo / "README.txt", velo / "MANIFEST.jsonl", *velo.glob("*/README.txt")}
     unregistered = 0
     for title, root in sections:
         lines.append(f"## {title}: {root}")
         files = sorted(p for p in root.rglob("*") if p.is_file() and not p.is_symlink()
-                       and p.name not in ("README.txt", "MANIFEST.jsonl")) if root.exists() else []
+                       and p not in own and not own_readme(p, Path(case_folder))) if root.exists() else []
         if not files:
             lines.append("  (empty)")
             continue

@@ -84,9 +84,13 @@ _COLS = {
 }
 
 
+# of a label where other shapes name it: thousands can name the same one, so a small file could become gigabytes of text
+REF_CHARS = 200
+
+
 def _clean(text: str) -> str:
     text = re.sub(r"<br\s*/?>|</div>|</p>", " / ", text or "", flags=re.I)
-    text = html.unescape(re.sub(r"<[^>]+>", "", text))
+    text = html.unescape(re.sub(r"<[^>]+(>?)", lambda m: "" if m[1] else m[0], text))  # an unclosed < is read once
     return re.sub(r"\s+", " ", text).strip(" /")
 
 
@@ -184,7 +188,7 @@ def read_drawio(root: ET.Element) -> str:
                                            **(dict(cell.attrib) if cell is not None else {})}
             elif el.tag == "mxCell" and el.get("id") and el.get("id") not in cells:
                 cells[el.get("id", "")] = {"label": _clean(el.get("value", "")), "props": {}, **el.attrib}
-        label = {i: c["label"] or f"#{i}" for i, c in cells.items()}
+        label = {i: (c["label"] or f"#{i}")[:REF_CHARS] for i, c in cells.items()}
         vertices = [(i, c) for i, c in cells.items() if c.get("vertex") == "1"]
         edges = [c for c in cells.values() if c.get("edge") == "1"]
         out.append(f"Diagram '{name}': {len(vertices)} shape(s), {len(edges)} connection(s)")
@@ -194,7 +198,7 @@ def read_drawio(root: ET.Element) -> str:
             style = c.get("style", "")
             shape = re.search(r"(?:shape|prIcon|resIcon)=([\w.]+)", style)
             parent = cells.get(c.get("parent", ""), {})
-            inside = f" (in {parent['label']})" if parent.get("vertex") == "1" and parent.get("label") else ""
+            inside = f" (in {label[c['parent']]})" if parent.get("vertex") == "1" and parent.get("label") else ""
             kind = f" [{shape.group(1).split('.')[-1]}]" if shape else ""
             props = "; ".join(f"{k}={v}" for k, v in c["props"].items())
             out.append(f"- {c['label'] or '(no label)'}{kind}{inside}" + (f" | {props}" if props else ""))
@@ -218,7 +222,7 @@ def read_vsdx(data: bytes) -> str:
     masters: dict[str, str] = {}
     if "visio/masters/masters.xml" in names:
         for m in xmlsafe.fromstring(z.read("visio/masters/masters.xml")).iter(f"{VNS}Master"):
-            masters[m.get("ID", "")] = m.get("NameU") or m.get("Name") or ""
+            masters[m.get("ID", "")] = (m.get("NameU") or m.get("Name") or "")[:REF_CHARS]
     page_names: dict[str, str] = {}
     if "visio/pages/pages.xml" in names:
         rels = {}
@@ -257,7 +261,7 @@ def read_vsdx(data: bytes) -> str:
         title = page_names.get(pg.split("/")[-1], pg.split("/")[-1])
         links = [(s, t) for s, t in ends.items() if len(t) >= 2]
         out.append(f"Visio page '{title}': {len(shapes)} shape(s), {len(links)} connection(s)")
-        name = {i: s["text"] or s["master"] or f"#{i}" for i, s in shapes.items()}
+        name = {i: (s["text"] or s["master"] or f"#{i}")[:REF_CHARS] for i, s in shapes.items()}
         for i, s in shapes.items():
             if i in ends or not (s["text"] or s["props"]):
                 continue  # connectors are shown as links

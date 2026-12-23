@@ -1,6 +1,6 @@
 """Mordecai - an agentic harness for Defensive Security Operations."""
 
-__version__ = "0.6.0"   # also the release tag: v0.6.0; add its section to CHANGELOG.md
+__version__ = "0.6.1"   # also the release tag: v0.6.0; add its section to CHANGELOG.md
 NAME = "Mordecai"
 
 

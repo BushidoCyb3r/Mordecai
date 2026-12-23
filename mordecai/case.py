@@ -22,7 +22,8 @@ from typing import Any, Callable, Iterator
 
 from . import handoff, huntplans
 from .audit import fcntl
-from .tools.registry import Tool, schema
+from .tools.registry import CURRENT_CALL, Tool, as_text, as_type, one_entry, schema
+from .utf8 import clean, real_path
 
 SEVERITIES = ["informational", "low", "medium", "high", "critical"]
 IOC_TYPES = ["ipv4", "ipv6", "domain", "url", "md5", "sha1", "sha256", "filename", "filepath", "registry",
@@ -71,7 +72,7 @@ class Case:
 
     def _reload(self) -> None:
         if (now := self._stamp()) and now != self._seen:
-            data = json.loads(self.path.read_text())
+            data = clean(json.loads(self.path.read_text()))
             if not isinstance(data, dict):
                 raise ValueError(f"invalid case file for {self.id}")
             data.setdefault("statements", [])
@@ -80,6 +81,12 @@ class Case:
                     or not all(isinstance(data.get(k), list) and all(isinstance(r, dict) for r in data[k])
                                for k in ("notes", "iocs", "timeline", "findings", "evidence", "statements"))):
                 raise ValueError(f"invalid case file for {self.id}")
+            for r in (r for k in handoff.RECORD_LISTS.values() for r in data[k]):
+                for f, v in r.items():  # an earlier version saved them as the model gave them, of any type
+                    if f in ("attack_techniques", "affected_assets", "evidence", "recommended_actions"):
+                        r[f] = as_type(v, {"type": "array", "items": {"type": "string"}})
+                    elif f not in ("size", "hashes", "custody"):
+                        r[f] = "" if v is None else as_text(v)
             self._data = data
             self._seen = now
 
@@ -116,7 +123,7 @@ class Case:
 
     def _save(self) -> None:
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self._data, indent=2, default=str))
+        huntplans.write_synced(tmp, json.dumps(self._data, indent=2, default=str))
         tmp.replace(self.path)
         self._seen = self._stamp()
 
@@ -131,8 +138,9 @@ class Case:
         return item["id"]
 
     # ---- tool handlers ----------------------------------------------------
-    def add_note(self, text: str, author: str = "agent") -> str:
-        return f"recorded {self._append('notes', {'author': author, 'text': text})}"
+    def add_note(self, text: str) -> str:
+        call = CURRENT_CALL.get()  # the harness names the author, never the agent
+        return f"recorded {self._append('notes', {'author': call.agent_id if call else 'agent', 'text': text})}"
 
     def add_ioc(self, type: str, value: str, context: str, confidence: str = "medium",
                 attack_techniques: list[str] | None = None) -> str:
@@ -164,11 +172,11 @@ class Case:
         return f"recorded {fid}"
 
     def register_evidence(self, path: str, description: str, acquired_by: str = "") -> str:
-        p = self.jail.check(path) if self.jail is not None else Path(path).resolve()
+        p = self.jail.check(path) if self.jail is not None else real_path(path).resolve()
         if not p.is_file():
             return f"ERROR: {p} is not a file"
         hashes = sha256_file(p)
-        eid = self._append("evidence", {"path": str(p), "size": p.stat().st_size, "description": description,
+        eid = self._append("evidence", {"path": clean(str(p)), "size": p.stat().st_size, "description": description,
                                         "acquired_by": acquired_by, "hashes": hashes, "custody": [
                                             {"ts": _now(), "action": "registered", "by": acquired_by or "harness"}]})
         return f"registered {eid} sha256={hashes['sha256']}"
@@ -181,13 +189,18 @@ class Case:
         unknown = sorted(want - {e["id"] for e in items})
         rows, counts, checks = [], {"match": 0, "MISMATCH": 0, "missing": 0}, {}
         for e in items:
-            p = Path(e["path"])
-            if not p.is_file():
+            try:
+                p = real_path(e["path"])
+            except ValueError:
+                p = None
+            if p is None:
+                status, now = "ambiguous", ""
+            elif not p.is_file():
                 status, now = "missing", ""
             else:
                 now = sha256_file(p)["sha256"]
                 status = "match" if now == e["hashes"]["sha256"] else "MISMATCH"
-            counts[status] += 1
+            counts[status] = counts.get(status, 0) + 1
             checks[e["id"]] = {"ts": _now(), "action": f"verified: {status}", "by": "harness"}
             rows.append({"id": e["id"], "path": e["path"], "status": status, "registered_sha256": e["hashes"]["sha256"],
                          **({"now_sha256": now} if status == "MISMATCH" else {})})
@@ -198,8 +211,8 @@ class Case:
         out = {"checked": len(rows), **counts, "full_sha256_compared": True, "evidence": rows}
         if unknown:
             out["unknown_ids"] = unknown
-        if counts["MISMATCH"] or counts["missing"]:
-            out["warning"] = "Evidence changed or is gone since it was registered: stop and tell the analyst."
+        if counts["match"] != len(rows):
+            out["warning"] = "Evidence changed, is missing or has an ambiguous name. Please stop and tell the analyst."
         return json.dumps(out, indent=1)
 
     def save_artifact(self, filename: str, content: str) -> str:
@@ -209,10 +222,12 @@ class Case:
         out = huntplans.write_versioned(folder, name, content)  # an earlier version is kept in older/
         return f"saved {out} ({len(content)} chars)" + ("; the earlier version is kept in older/" if kept else "")
 
-    def add_statement(self, question: str, answer: str, by: str, answered_at: str, event: str, topic: str = "") -> str:
-        """An analyst's answer to an agent's question, quoted from the analyst's own message (event)."""
+    def add_statement(self, question: str, answer: str, by: str, answered_at: str, event: str, asked: str,
+                      topic: str = "") -> str:
+        """An analyst's answer, quoted from the analyst's own message (event). question: as the agent words it; asked: the
+        message the analyst really answered."""
         return self._append("statements", {"question": question, "answer": answer, "topic": topic, "by": by,
-                                           "answered_at": answered_at, "event": event})
+                                           "answered_at": answered_at, "event": event, "asked": asked})
 
     def record(self, rid: str) -> dict[str, Any] | None:
         """One record by its id (FIN-0001, IOC-0003, TIM-0002, EVI-0001, NOT-0004, STA-0001), or None."""
@@ -236,22 +251,21 @@ class Case:
         d = self.data
         lines = [f"CASE {d['id']} status={d['status']} opened={d['opened']}", f"Investigation: {d.get('investigation', '')}"]
         lines.append(f"\nFindings ({len(d['findings'])}):")
-        lines += [f"  {f['id']} [{f['severity']}/{f['verdict']}] {f['title']} ATT&CK={','.join(f['attack_techniques'])}"
+        lines += [one_entry(f"  {f['id']} [{f['severity']}/{f['verdict']}] {f['title']} ATT&CK={','.join(f['attack_techniques'])}")
                   for f in d["findings"][-max_items:]]
         lines.append(f"\nIOCs ({len(d['iocs'])}):")
-        lines += [f"  {i['id']} {i['type']}={i['value']} ({i['confidence']}) {i['context'][:80]}" for i in d["iocs"][-max_items:]]
+        lines += [one_entry(f"  {i['id']} {i['type']}={i['value']} ({i['confidence']}) {i['context'][:80]}") for i in d["iocs"][-max_items:]]
         lines.append(f"\nTimeline ({len(d['timeline'])} events, latest {max_items}):")
-        lines += [f"  {e['event_time']} {e['host']} {e['description'][:100]}" for e in d["timeline"][-max_items:]]
+        lines += [one_entry(f"  {e['event_time']} {e['host']} {e['description'][:100]}") for e in d["timeline"][-max_items:]]
         lines.append(f"\nEvidence ({len(d['evidence'])}):")
-        lines += [f"  {e['id']} {e['path']} sha256={e['hashes']['sha256'][:16]}..." for e in d["evidence"]]
+        lines += [one_entry(f"  {e['id']} {e['path']} sha256={e['hashes']['sha256'][:16]}...") for e in d["evidence"]]
         if d["evidence"]:
             lines.append("  (hashes shortened here; case_verify_evidence compares the full SHA-256)")
         if d.get("statements"):
             lines.append(f"\nAnalyst statements ({len(d['statements'])}):")
-            lines += [f"  {s['id']} {s['answered_at'][:16]} {s['by']}: {s['question'][:80]} -> {s['answer'][:120]}"
-                      for s in d["statements"][-max_items:]]
+            lines += [one_entry(f"  {s['id']} {handoff.statement_line(s)}") for s in d["statements"][-max_items:]]
         lines.append(f"\nNotes ({len(d['notes'])}, latest 10):")
-        lines += [f"  {n['ts'][:19]} {n['author']}: {n['text'][:160]}" for n in d["notes"][-10:]]
+        lines += [one_entry(f"  {n['ts'][:19]} {n['author']}: {n['text'][:160]}") for n in d["notes"][-10:]]
         return "\n".join(lines)
 
     # ---- tool definitions ---------------------------------------------------
@@ -264,7 +278,7 @@ class Case:
 
         return [
             Tool("case_add_note", "Record an analyst-grade note (hypothesis, observation, decision) in the case file.",
-                 schema({"text": S, "author": S}, ["text"]), self.add_note),
+                 schema({"text": S}, ["text"]), self.add_note),
             Tool("case_add_ioc", "Record an indicator of compromise with context and confidence.",
                  schema({"type": {"type": "string", "enum": IOC_TYPES}, "value": S, "context": S,
                          "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
