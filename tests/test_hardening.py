@@ -579,6 +579,8 @@ def test_a_range_holding_a_protected_asset_escalates(tmp_path):
     assert not hit("10.0.2.0/24") and not hit("10.0.1.6") and not hit("ws01")
     d = asyncio.run(g.authorize("vuln_run", {"tool": "nmap", "targets": ["10.0.1.0/24"]}, "", "vuln_assessor"))
     assert d.allowed and "PROTECTED ASSET ['10.0.1.0/24']" in asked[-1]
+    g.protected_assets = ["dc01*"]  # by name: it may have any address, so every range is marked
+    assert hit("10.0.2.0/24") == ["10.0.2.0/24 (may hold dc01*)"] and hit("dc01") and not hit("10.0.2.4") and not hit("10.0.2.4/32")
     # the authorized scope still needs all of a range inside it
     g.allowed_targets = ["10.0.1.0/25"]
     assert not asyncio.run(g.authorize("vuln_run", {"targets": ["10.0.1.0/24"]}, "", "vuln_assessor")).allowed
@@ -613,6 +615,7 @@ def test_two_processes_can_change_one_case(tmp_path):
     a.add_ioc("ipv4", "203.0.113.9", "x")
     assert "already recorded" in b.add_ioc("ipv4", "203.0.113.9", "x")
     b.set_verdict("FIN-0001", "tp")
+    assert a.data["findings"][0]["verdict"] == "tp" and "from the command line" in a.summary()  # seen without a change
     a.add_note("last")
     d = Case(tmp_path, "C1").data
     assert [(f["id"], f["title"], f["verdict"]) for f in d["findings"]] == [

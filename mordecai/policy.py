@@ -187,8 +187,20 @@ def _matches_target(value: str, patterns: list[str]) -> bool:
     return False
 
 
+def _is_net(value: str) -> bool:
+    try:
+        ipaddress.ip_network(value, strict=False)
+        return True
+    except ValueError:
+        return False
+
+
+def _is_range(value: str) -> bool:
+    return _is_net(value) and ipaddress.ip_network(value, strict=False).num_addresses > 1
+
+
 def _overlaps(value: str, patterns: list[str]) -> bool:
-    """A range (10.0.1.0/24) that shares an address with a pattern. Hostname patterns are not resolved."""
+    """A range (10.0.1.0/24) that shares an address with a pattern."""
     try:
         net = ipaddress.ip_network(value, strict=False)
     except ValueError:
@@ -329,8 +341,11 @@ class PolicyGate:
         return names
 
     def _protected(self, names: dict[str, list[str]]) -> list[str]:
-        """Targets that are, or hold, a protected asset."""
-        return [t for t, ns in names.items() if any(_matches_target(n, self.protected_assets) or _overlaps(n, self.protected_assets) for n in ns)]
+        """Targets that are, or hold, a protected asset. An asset protected by name may be anywhere in a range: nothing
+        tells which address it has, so every range is marked while there is one."""
+        by_name = [p for p in self.protected_assets if not _is_net(p)]
+        return [t if not (_is_range(t) and by_name) else f"{t} (may hold {', '.join(by_name)})" for t, ns in names.items()
+                if _is_range(t) and by_name or any(_matches_target(n, self.protected_assets) or _overlaps(n, self.protected_assets) for n in ns)]
 
     async def _decide(self, tool, arguments, rationale, agent, tier, why, ask_in_observe: bool = False,
                       reads_only: bool = False, reaches: bool = True) -> Decision:

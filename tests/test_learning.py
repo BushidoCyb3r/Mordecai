@@ -517,11 +517,11 @@ def test_learned_memories_hold_the_analysts_words_not_the_agents_text(tmp_path, 
 
 def test_denials_keep_their_reasons_and_a_changed_verdict_retires_the_old_lesson(tmp_path, monkeypatch):
     h, _ = harness(tmp_path, monkeypatch, {"lead": []})
-    for host, why in (("ws01", "in use"), ("ws02", "is the honeypot")):
+    for host, why in (("ws01", "in use"), ("ws01", "wait for the image"), ("ws02", "is the honeypot"), ("ws01", "in use")):
         h.executor.denials.append({"agent": "a", "tool": "edr__isolate", "args": {"host": host}, "reason": f"analyst DENIED: {why}"})
     h._learn_denials()
     fb = " ".join(m["content"] for m in h.memory.list("approved", "feedback"))
-    assert "in use" in fb and "is the honeypot" in fb
+    assert fb.count("in use") == 1 and "wait for the image" in fb and "is the honeypot" in fb
 
     h.case.add_finding("Beacon", "high", "d")
     h.case.add_finding("Other", "high", "d")

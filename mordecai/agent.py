@@ -1874,8 +1874,9 @@ class Harness:
                     omitted += 1
             what = ", ".join(shown) or "no identifier-like arguments"
             more = f" ({omitted} free-text argument(s) left out)" if omitted else ""
-            # one memory per action and target: a denial for another host does not replace this one's reason
-            self.memory.add("feedback", f"Analyst denied {d['tool']} ({', '.join(shown)[:150] or self.case.id})",
+            # the title holds the target and the reason: only the same denial again replaces an earlier one
+            why = _line(d["reason"].removeprefix("analyst DENIED: "))
+            self.memory.add("feedback", f"Analyst denied {d['tool']} ({', '.join(shown)[:150] or self.case.id}): {why}",
                             f"Agent {d['agent']} requested {d['tool']} with {what}{more}. {d['reason']}",
                             tags=[d["tool"]], source="analyst")
         self.executor.denials.clear()
